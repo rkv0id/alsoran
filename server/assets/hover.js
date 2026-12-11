@@ -1,6 +1,8 @@
 // Adds to the charts: a readout under the pointer, shared by the charts of a screen that run
-// along the same x, and a zoom by dragging across a chart. Nothing depends on it: without
-// this file every screen reads the same.
+// along the same x; a zoom by dragging across a chart, undone by a double-click; and the
+// smoothing form asking as soon as it changes. Nothing depends on it: without this file
+// every screen reads the same.
+{
 const make = (tag, cls, text) => {
   const el = document.createElement(tag);
   el.className = cls;
@@ -11,6 +13,19 @@ const write = (v) => {
   const a = Math.abs(v);
   const places = a >= 100 || a === 0 ? 0 : Math.min(6, Math.max(0, 2 - Math.floor(Math.log10(a))));
   return v.toLocaleString("en-US", { maximumFractionDigits: places }).replace("-", "−");
+};
+const two = (n) => String(Math.floor(n)).padStart(2, "0");
+// A length of time, and a time of day in a zone `offset` seconds ahead of UTC.
+const lasting = (s) => {
+  if (s < 120) return write(s) + " s";
+  if (s < 7200) return Math.floor(s / 60) + " min " + two(s % 60) + " s";
+  if (s < 172800) return Math.floor(s / 3600) + " h " + two((s / 60) % 60) + " min";
+  return Math.floor(s / 86400) + " d " + Math.floor((s / 3600) % 24) + " h";
+};
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const clock = (unix, offset) => {
+  const d = new Date((unix + offset) * 1000);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())}`;
 };
 // A path's points, in the plot's own 0 to 1000.
 const points = (path) => {
@@ -30,12 +45,16 @@ const nearestAt = (line, at) => {
 };
 const nearest = (line, at) => line[nearestAt(line, at)];
 
-const charts = [];
-for (const el of document.querySelectorAll(".chart[data-r]")) {
+// What a chart says of itself, and what the script adds to it.
+const read = (el) => {
   // "x0 x1 y0 y1", and on a log axis "log" and how far down the values above zero reach.
   const range = el.dataset.r.split(" ");
   const [x0, x1, y0, y1] = range.slice(0, 4).map(Number);
   const log = range[4] === "log", above = Number(range[5] || 1000);
+  // Across: "lin" or "log", how wide the strip for what is at or below zero is, what x is
+  // (a number, seconds since the start, the time of day) and the zone of that time.
+  const ax = (el.dataset.ax || "lin 0 n 0").split(" ");
+  const across = { log: ax[0] === "log", left: Number(ax[1]), kind: ax[2], offset: Number(ax[3]) };
   // Under a smoothed line lies the line as sent, faint: the readout gives both.
   const sent = new Map([...el.querySelectorAll("path[data-of]")].map((path) => [path.dataset.of, points(path)]));
   // A band holds, for each point of its line, the highest value sent there and then, back
@@ -50,42 +69,69 @@ for (const el of document.querySelectorAll(".chart[data-r]")) {
   }));
   const lines = [...el.querySelectorAll("path[data-n]")].map((path) => ({
     name: path.dataset.n,
-    look: path.getAttribute("class").replace("ln", "sw"),
+    look: path.getAttribute("class").replace("ln", "sw").replace(" guest", ""),
     points: points(path),
     sent: sent.get(path.dataset.n),
     band: bands.get(path.dataset.n),
+    // A line fitted to the plot against its own axis: its lowest and highest value.
+    own: path.dataset.y ? path.dataset.y.split(" ").map(Number) : null,
   }));
-  if (!lines.length) continue;
+  if (!lines.length) return null;
   const rule = make("i", "rule"), tip = make("div", "tip"), pick = make("i", "pick");
   el.append(rule, tip, pick);
-  charts.push({ el, by: el.dataset.x || "", x0, x1, y0, y1, log, above, lines, rule, tip, pick });
-}
+  return { el, by: el.dataset.x || "", x0, x1, y0, y1, log, above, across, lines, rule, tip, pick };
+};
 
+// A place across a plot, 0 to 1000, as the x it stands for, and back.
+const xAt = (chart, at) => {
+  const { x0, x1, across } = chart;
+  if (!across.log) return x0 + (at / 1000) * (x1 - x0);
+  if (at < across.left) return 0;
+  return 10 ** (x0 + ((at - across.left) / (1000 - across.left)) * (x1 - x0));
+};
+const atX = (chart, x) => {
+  const { x0, x1, across } = chart;
+  if (!across.log) return ((x - x0) / (x1 - x0)) * 1000;
+  if (x <= 0) return 0;
+  return across.left + ((Math.log10(x) - x0) / (x1 - x0)) * (1000 - across.left);
+};
+const xWords = (chart, at) => {
+  const { kind, offset, log, left } = chart.across;
+  if (log && left > 0 && at < left) return "≤ 0";
+  const x = xAt(chart, at);
+  return kind === "e" ? lasting(x) : kind === "c" ? clock(x, offset) : write(x);
+};
 // A place down a plot, 0 to 1000, back into a value.
-const value = (chart, down) => {
+const value = (chart, down, own) => {
+  if (own) return write(own[1] - ((down - 40) / 920) * (own[1] - own[0]));
   const { y0, y1, log, above } = chart;
   if (!log) return write(y1 - (down / 1000) * (y1 - y0));
   return down > above + 0.5 ? "≤ 0" : write(10 ** (y1 - (down / above) * (y1 - y0)));
 };
+
+let charts = [];
 const hide = (chart) => { chart.rule.style.display = chart.tip.style.display = "none"; };
 // The readout of one chart at a place across it, 0 to 1000.
 const show = (chart, at) => {
-  const snap = nearest(chart.lines[0].points, at)[0];
+  // The place of whichever line has a point nearest the pointer.
+  const snap = chart.lines
+    .map((line) => nearest(line.points, at)[0])
+    .reduce((best, x) => (Math.abs(x - at) < Math.abs(best - at) ? x : best));
   const rows = chart.lines
     .map((line) => ({ line, at: nearestAt(line.points, snap) }))
     .map((row) => ({ ...row, point: row.line.points[row.at] }))
     .filter((row) => Math.abs(row.point[0] - snap) < 12)
     .sort((a, b) => a.point[1] - b.point[1]);
   if (!rows.length) return hide(chart);
-  const { tip, rule, x0, x1 } = chart;
-  tip.replaceChildren(make("div", "at", write(x0 + (snap / 1000) * (x1 - x0))));
+  const { tip, rule } = chart;
+  tip.replaceChildren(make("div", "at", xWords(chart, snap)));
   for (const { line, at, point } of rows) {
     const row = make("div", "row");
-    row.append(make("i", line.look), make("span", "", line.name), make("b", "", value(chart, point[1])));
+    row.append(make("i", line.look), make("span", "", line.name), make("b", "", value(chart, point[1], line.own)));
     // What was sent: the value under a smoothed line, and the lowest and highest where a
     // point stands for several.
     const was = [];
-    if (line.sent) was.push("sent " + value(chart, nearest(line.sent, snap)[1]));
+    if (line.sent) was.push("sent " + value(chart, nearest(line.sent, snap)[1], line.own));
     if (line.band && line.band.high[at]) {
       const [low, high] = line.band.cut.get(at) || [value(chart, line.band.low[at][1]), value(chart, line.band.high[at][1])];
       if (low !== high) was.push(low + " to " + high);
@@ -101,16 +147,22 @@ const show = (chart, at) => {
 };
 // Every chart along the same x reads at the same x.
 const showAll = (from, at) => {
-  const x = from.x0 + (at / 1000) * (from.x1 - from.x0);
+  const x = xAt(from, at);
   for (const chart of charts) {
     if (chart.by !== from.by) continue;
-    const there = chart === from ? at : ((x - chart.x0) / (chart.x1 - chart.x0)) * 1000;
-    if (there < -1 || there > 1001) hide(chart); else show(chart, Math.min(1000, Math.max(0, there)));
+    const there = chart === from ? at : atX(chart, x);
+    if (!(there >= -1 && there <= 1001)) hide(chart); else show(chart, Math.min(1000, Math.max(0, there)));
   }
 };
 const hideAll = (from) => { for (const chart of charts) if (chart.by === from.by) hide(chart); };
+// The screen's address with a change made to it.
+const go = (change) => {
+  const url = new URL(location.href);
+  change(url.searchParams);
+  if (url.href !== location.href) location.assign(url);
+};
 
-for (const chart of charts) {
+const listen = (chart) => {
   const { el, pick } = chart;
   const across = (event) => {
     const box = el.getBoundingClientRect();
@@ -118,7 +170,7 @@ for (const chart of charts) {
   };
   // A drag across the chart picks a stretch of x; letting go asks for the screen zoomed to it.
   let from = null, dragging = false;
-  const stop = () => { from = null; dragging = false; pick.style.display = "none"; };
+  const stop = () => { from = null; dragging = false; pick.style.display = "none"; el.classList.remove("held"); };
   el.addEventListener("pointerdown", (event) => {
     if (event.button) return;
     from = { at: across(event), x: event.clientX };
@@ -127,7 +179,7 @@ for (const chart of charts) {
   });
   el.addEventListener("pointermove", (event) => {
     const at = across(event);
-    if (from && Math.abs(event.clientX - from.x) > 6) dragging = true;
+    if (from && Math.abs(event.clientX - from.x) > 6) { dragging = true; el.classList.add("held"); }
     if (!dragging) return showAll(chart, at);
     hideAll(chart);
     pick.style.left = Math.min(from.at, at) / 10 + "%";
@@ -138,13 +190,43 @@ for (const chart of charts) {
     if (!dragging) return stop();
     const ends = [from.at, across(event)].sort((a, b) => a - b);
     stop();
-    const [low, high] = ends.map((at) => Number((chart.x0 + (at / 1000) * (chart.x1 - chart.x0)).toPrecision(6)));
+    // On a log axis the strip stands for "from the smallest value above zero".
+    const fine = chart.across.kind === "n" ? (x) => Number(x.toPrecision(6)) : (x) => Number(x.toFixed(3));
+    const [low, high] = ends.map((at) => fine(xAt(chart, Math.max(at, chart.across.log ? chart.across.left : 0))));
     if (!(high > low)) return;
-    const url = new URL(location.href);
-    url.searchParams.set("x", `${low},${high}`);
-    if (chart.by) url.searchParams.set("by", chart.by); else url.searchParams.delete("by");
-    location.assign(url);
+    go((ask) => {
+      ask.set("x", `${low},${high}`);
+      if (chart.by) ask.set("by", chart.by); else ask.delete("by");
+      ask.delete("latest");
+    });
   });
   el.addEventListener("pointercancel", stop);
   el.addEventListener("pointerleave", () => { if (!dragging) hideAll(chart); });
+  el.addEventListener("dblclick", () => go((ask) => { ask.delete("x"); ask.delete("by"); ask.delete("latest"); }));
+};
+
+// Reads the charts under `root` and wires them. Called again when a screen swaps its panels.
+const wire = (root = document) => {
+  charts = charts.filter((chart) => chart.el.isConnected);
+  for (const el of root.querySelectorAll(".chart[data-r]")) {
+    if (charts.some((chart) => chart.el === el)) continue;
+    const chart = read(el);
+    if (chart) { charts.push(chart); listen(chart); }
+  }
+  // How much smoothing: letting go of the slider asks at once.
+  for (const form of root.querySelectorAll("form.smooth")) {
+    if (form.dataset.wired) continue;
+    form.dataset.wired = "1";
+    form.addEventListener("change", () => go((ask) => ask.set("strength", form.elements.strength.value)));
+    form.addEventListener("submit", (event) => { event.preventDefault(); form.dispatchEvent(new Event("change")); });
+  }
+  // A menu closes when something else is clicked.
+  for (const menu of root.querySelectorAll("details.menu")) {
+    if (menu.dataset.wired) continue;
+    menu.dataset.wired = "1";
+    document.addEventListener("click", (event) => { if (!menu.contains(event.target)) menu.open = false; });
+    menu.addEventListener("keydown", (event) => { if (event.key === "Escape") menu.open = false; });
+  }
+};
+wire();
 }

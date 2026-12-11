@@ -78,7 +78,7 @@ async fn what_is_trashed_comes_back_as_it_went_and_goes_for_good_only_when_empti
         Outcome::Missing
     );
     assert_eq!(runs_of(&db, &project, "one").await, Some(1));
-    assert!(read::run_json(&db, &a, false).await.unwrap().is_none());
+    assert!(read::run_json(&db, &a).await.unwrap().is_none());
     let stored = trash::storage(&db).await.unwrap();
     assert_eq!(in_trash(&stored), [format!("r/{a}")]);
     assert_eq!(
@@ -121,7 +121,7 @@ async fn what_is_trashed_comes_back_as_it_went_and_goes_for_good_only_when_empti
         Outcome::Done
     );
     assert_eq!(runs_of(&db, &project, "one").await, Some(1));
-    assert!(read::run_json(&db, &b, false).await.unwrap().is_some());
+    assert!(read::run_json(&db, &b).await.unwrap().is_some());
     assert_eq!(
         in_trash(&trash::storage(&db).await.unwrap()),
         [format!("r/{a}")]
@@ -159,8 +159,8 @@ async fn what_is_trashed_comes_back_as_it_went_and_goes_for_good_only_when_empti
     let d = a_run(&db, &project, "two", "d").await;
     assert_eq!(runs_of(&db, &project, "two").await, Some(1));
     assert!(
-        read::run_json(&db, &d, false).await.unwrap().is_some()
-            && read::run_json(&db, &c, false).await.unwrap().is_none()
+        read::run_json(&db, &d).await.unwrap().is_some()
+            && read::run_json(&db, &c).await.unwrap().is_none()
     );
 
     // Nothing goes for good before its time. Emptied, the rows are gone and cannot come back.

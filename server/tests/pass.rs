@@ -87,7 +87,7 @@ async fn each_thing_is_told_once_and_again_only_when_it_happens_again() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let status = |id: String| {
         let db = db.clone();
-        async move { read::run_json(&db, &id, false).await.unwrap().unwrap()["status"].clone() }
+        async move { read::run_json(&db, &id).await.unwrap().unwrap()["status"].clone() }
     };
     assert_eq!(status(quiet_run.clone()).await, "silent");
     // With beats off a run is given a day, not its own second.

@@ -26,13 +26,23 @@ pub struct Ask {
     pub split: Option<String>,
     /// Anything: show the run list open.
     pub runs: Option<String>,
-    /// The curves to draw on a log axis, separated by commas.
+    /// How the chart is drawn: see `chart::View`.
     pub log: Option<String>,
-    /// "1" or "2": smoothed lines, and more so.
+    pub logx: Option<String>,
+    pub all: Option<String>,
+    pub read: Option<String>,
     pub smooth: Option<String>,
-    /// A stretch of x to show, "from,to", and the x-axis it was picked on.
+    pub strength: Option<String>,
+    pub on: Option<String>,
     pub x: Option<String>,
     pub by: Option<String>,
+    pub latest: Option<String>,
+    /// "search": the experiment as a search over its settings.
+    pub view: Option<String>,
+    /// In the search view: the result, the two settings of the pair, and the kept ranges.
+    pub result: Option<String>,
+    pub pair: Option<String>,
+    pub keep: Option<String>,
 }
 
 impl Ask {
@@ -41,9 +51,15 @@ impl Ask {
         crate::chart::View::read(&|part| {
             match part {
                 "log" => &self.log,
+                "logx" => &self.logx,
+                "all" => &self.all,
+                "read" => &self.read,
                 "smooth" => &self.smooth,
+                "strength" => &self.strength,
+                "on" => &self.on,
                 "x" => &self.x,
                 "by" => &self.by,
+                "latest" => &self.latest,
                 _ => &None,
             }
             .clone()
@@ -129,6 +145,8 @@ pub struct CurveKey {
     pub key: String,
     pub unit: Option<String>,
     pub x_label: Option<String>,
+    /// The chart it is drawn in, with every other curve that names the same one.
+    pub chart: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -150,6 +168,8 @@ pub struct Chart {
     pub x: (f64, f64),
     pub y: (f64, f64),
     pub series: Vec<Series>,
+    /// Some run has its points' times: the chart can run along time.
+    pub timed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -206,9 +226,25 @@ struct Meta {
     x_label: Option<String>,
     summary: String,
     read_at: Option<Vec<f64>>,
+    chart: Option<String>,
 }
 
-type Points = HashMap<(usize, String), (Vec<f64>, Vec<f64>)>;
+/// What is kept of one curve of one run: where each place is, its mean, its time since the
+/// run started, and how many points it stands for.
+#[derive(Default)]
+struct Loaded {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    ts: Vec<f64>,
+    ws: Vec<f64>,
+    /// False once a place came without its time.
+    untimed: bool,
+}
+
+type Points = HashMap<(usize, String), Loaded>;
+
+/// One run's places along a chart's x: where, the value, and how many points stand there.
+type Along = Vec<(f64, f64, f64)>;
 
 pub async fn experiment(
     db: &Db,
@@ -235,7 +271,7 @@ pub async fn experiment(
 
     let metrics: Vec<Meta> = q
         .query(
-            "select key, kind, unit, x_label, summary, read_at from metric \
+            "select key, kind, unit, x_label, summary, read_at, chart from metric \
              where experiment = $1 order by seq, key",
             &[&id],
         )
@@ -248,6 +284,7 @@ pub async fn experiment(
             x_label: m.get(3),
             summary: m.get(4),
             read_at: m.get(5),
+            chart: m.get(6),
         })
         .collect();
 
@@ -341,6 +378,7 @@ pub async fn experiment(
                     key: m.key.clone(),
                     unit: m.unit.clone(),
                     x_label: m.x_label.clone(),
+                    chart: m.chart.clone(),
                 });
             }
             _ => {}
@@ -374,7 +412,9 @@ pub async fn experiment(
     if !wanted.is_empty() {
         for c in q
             .query(
-                "select c.run, c.key, c.xs, c.ys from chunk c join run r on r.id = c.run \
+                "select c.run, c.key, c.xs, c.ys, c.ts, coalesce(c.every, k.stride), k.timed \
+                 from chunk c join curve k on k.run = c.run and k.key = c.key \
+                 join run r on r.id = c.run \
                  where r.experiment = $1 and r.deleted is null and c.key = any($2) \
                  order by c.run, c.key, c.no",
                 &[&id, &wanted],
@@ -383,8 +423,35 @@ pub async fn experiment(
         {
             if let Some(run) = index.get(c.get::<_, &str>(0)) {
                 let entry = points.entry((*run, c.get(1))).or_default();
-                entry.0.extend(c.get::<_, Vec<f64>>(2));
-                entry.1.extend(c.get::<_, Vec<f64>>(3));
+                let xs: Vec<f64> = c.get(2);
+                let ts: Option<Vec<f32>> = c.get(4);
+                match ts.filter(|ts| c.get::<_, bool>(6) && ts.len() == xs.len()) {
+                    Some(ts) => entry.ts.extend(ts.into_iter().map(f64::from)),
+                    None => entry.untimed = true,
+                }
+                entry
+                    .ws
+                    .extend(std::iter::repeat_n(f64::from(c.get::<_, i32>(5)), xs.len()));
+                entry.xs.extend(xs);
+                entry.ys.extend(c.get::<_, Vec<f64>>(3));
+            }
+        }
+        // The stretch of a long curve that is not full yet closes it.
+        for k in q
+            .query(
+                "select k.run, k.key, k.pn, k.px, k.py, k.pt from curve k join run r on r.id = k.run \
+                 where r.experiment = $1 and r.deleted is null and k.key = any($2) and k.pn > 0",
+                &[&id, &wanted],
+            )
+            .await?
+        {
+            if let Some(run) = index.get(k.get::<_, &str>(0)) {
+                let entry = points.entry((*run, k.get(1))).or_default();
+                let n = f64::from(k.get::<_, i32>(2));
+                entry.xs.push(k.get::<_, f64>(3) / n);
+                entry.ys.push(k.get::<_, f64>(4) / n);
+                entry.ts.push(k.get::<_, f64>(5) / n);
+                entry.ws.push(n);
             }
         }
     }
@@ -402,7 +469,7 @@ pub async fn experiment(
         match (meta.kind.as_str(), at) {
             ("number", _) => numbers.get(&(run, key.to_string())).copied(),
             (_, Some(at)) => {
-                let (xs, ys) = points.get(&(run, key.to_string()))?;
+                let Loaded { xs, ys, .. } = points.get(&(run, key.to_string()))?;
                 // The last point at or before the read position; none if the run never got there.
                 let reached = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max) >= at;
                 let best = xs
@@ -627,8 +694,15 @@ pub async fn experiment(
 
     let chart = charted.and_then(|key| {
         let meta = curves.iter().find(|c| c.key == key)?;
-        let zoom = ask.view().range(meta.x_label.as_deref());
-        chart(&key, meta, &variants, &raws, &points, &counts_of, zoom)
+        chart(
+            &key,
+            meta,
+            &variants,
+            &raws,
+            &points,
+            &counts_of,
+            &ask.view(),
+        )
     });
 
     Ok(Some(Experiment {
@@ -654,7 +728,8 @@ pub async fn experiment(
     }))
 }
 
-/// Cuts x into buckets. Per variant, the line is the mean over its runs and the band their spread.
+/// Cuts x into buckets that lie evenly along the axis as it is shown, linear or log. Per
+/// variant, the line is the mean over its runs and the band their spread.
 fn chart(
     key: &str,
     meta: &CurveKey,
@@ -662,44 +737,76 @@ fn chart(
     raws: &[Raw],
     points: &Points,
     counts_of: &dyn Fn(usize) -> bool,
-    zoom: Option<(f64, f64)>,
+    look: &crate::chart::View,
 ) -> Option<Chart> {
-    let shown = |i: usize| counts_of(i) || (raws[i].status == "running" && !raws[i].aside);
-    let inside = |x: f64| x.is_finite() && zoom.is_none_or(|(from, to)| x >= from && x <= to);
-    let all_x = || {
-        points
-            .iter()
-            .filter(|((run, k), _)| k == key && shown(*run))
-            .flat_map(|(_, (xs, _))| xs.iter().copied())
-            .filter(|x| inside(*x))
+    use crate::chart::{along, On};
+    // The experiment's chart runs along the metric's own x or along time since each run
+    // started. The time of day would set runs apart that are meant to be read together.
+    let on = if look.on == On::Elapsed {
+        On::Elapsed
+    } else {
+        On::Own
     };
+    let by = on.by(meta.x_label.as_deref());
+    let log = look.log_x();
+    let shown = |i: usize| counts_of(i) || (raws[i].status == "running" && !raws[i].aside);
+    // One run's places along the axis: where, the value, and how many points stand there.
+    let places = |run: usize| -> Along {
+        let Some(loaded) = points.get(&(run, key.to_string())) else {
+            return Vec::new();
+        };
+        let across = match on {
+            On::Own => &loaded.xs,
+            _ if loaded.untimed => return Vec::new(),
+            _ => &loaded.ts,
+        };
+        across
+            .iter()
+            .zip(&loaded.ys)
+            .zip(&loaded.ws)
+            .map(|((x, y), w)| (*x, *y, *w))
+            .filter(|(x, y, _)| x.is_finite() && y.is_finite())
+            .collect()
+    };
+    let all: Vec<(usize, Along)> = (0..raws.len())
+        .filter(|i| shown(*i))
+        .map(|i| (i, places(i)))
+        .collect();
+    let extent = |range: Option<(f64, f64)>| {
+        all.iter()
+            .flat_map(|(_, places)| places.iter().map(|p| p.0))
+            .filter(|x| range.is_none_or(|(from, to)| *x >= from && *x <= to))
+            .filter(|x| !log || *x > 0.0)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| {
+                (a.0.min(x), a.1.max(x))
+            })
+    };
+    let whole = extent(None);
+    let zoom = look.range(by, whole.0.is_finite().then_some(whole));
+    let inside = |x: f64| zoom.is_none_or(|(from, to)| x >= from && x <= to);
     // Zoomed, the plot spans the stretch asked for, and the buckets divide that stretch.
-    let (low, high) = zoom.unwrap_or_else(|| {
-        (
-            all_x().fold(f64::INFINITY, f64::min),
-            all_x().fold(f64::NEG_INFINITY, f64::max),
-        )
-    });
-    if !low.is_finite() || all_x().next().is_none() {
+    let (low, high) = extent(zoom);
+    if !low.is_finite() {
         return None;
     }
-    let width = (high - low).max(f64::MIN_POSITIVE);
+    let strip = log
+        && all
+            .iter()
+            .any(|(_, places)| places.iter().any(|p| p.0 <= 0.0 && inside(p.0)));
     // Per run: the mean x and y of its points in each bucket.
     let buckets = |run: usize| -> Vec<Option<(f64, f64)>> {
-        let mut sums = vec![(0.0, 0.0, 0u32); BUCKETS];
-        if let Some((xs, ys)) = points.get(&(run, key.to_string())) {
-            for (x, y) in xs
-                .iter()
-                .zip(ys)
-                .filter(|(x, y)| inside(**x) && y.is_finite())
-            {
-                let at = (((x - low) / width) * BUCKETS as f64) as usize;
-                let sum = &mut sums[at.min(BUCKETS - 1)];
-                *sum = (sum.0 + x, sum.1 + y, sum.2 + 1);
-            }
+        let mut sums = vec![(0.0, 0.0, 0.0); BUCKETS];
+        let own = all
+            .iter()
+            .find(|(i, _)| *i == run)
+            .map(|(_, places)| places);
+        for (x, y, w) in own.into_iter().flatten().filter(|p| inside(p.0)) {
+            let at = (along(*x, low, high, log, strip) * BUCKETS as f64) as usize;
+            let sum = &mut sums[at.min(BUCKETS - 1)];
+            *sum = (sum.0 + x * w, sum.1 + y * w, sum.2 + w);
         }
         sums.into_iter()
-            .map(|(x, y, n)| (n > 0).then(|| (x / f64::from(n), y / f64::from(n))))
+            .map(|(x, y, w)| (w > 0.0).then(|| (x / w, y / w)))
             .collect()
     };
     let (mut bottom, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -747,9 +854,14 @@ fn chart(
         key: key.to_string(),
         unit: meta.unit.clone(),
         x_label: meta.x_label.clone(),
-        x: (low, high),
+        x: zoom.unwrap_or((low, high)),
         y: (bottom, top),
         series,
+        timed: all.iter().any(|(i, _)| {
+            points
+                .get(&(*i, key.to_string()))
+                .is_some_and(|l| !l.untimed && !l.ts.is_empty())
+        }),
     })
 }
 
@@ -940,6 +1052,22 @@ pub struct Around {
     pub curves: Vec<CurveKey>,
     /// Settings that take more than one value inside the run's experiment.
     pub varying: BTreeSet<String>,
+    /// How many seconds the reader's clock is ahead of UTC when the run started.
+    pub offset: f64,
+}
+
+/// How many seconds the clock in `zone` is ahead of UTC right now.
+pub async fn offset(db: &Db, zone: &str) -> Result<f64, Error> {
+    let mut guard = db.reader().await?;
+    let conn = guard.as_mut().expect("connected");
+    let mut q = Q::new(&conn.client, &mut conn.cache);
+    let row = q
+        .query_one(
+            "select extract(epoch from (now() at time zone $1) - (now() at time zone 'UTC'))::float8",
+            &[&zone],
+        )
+        .await?;
+    Ok(row.get::<_, Option<f64>>(0).unwrap_or(0.0))
 }
 
 pub async fn around(db: &Db, zone: &str, id: &str) -> Result<Option<Around>, Error> {
@@ -950,7 +1078,8 @@ pub async fn around(db: &Db, zone: &str, id: &str) -> Result<Option<Around>, Err
         .query_opt(
             "select e.id, e.title, to_char(r.started at time zone $2, 'FMDD Mon, HH24:MI'), \
              to_char(r.ended at time zone $2, case when (r.ended at time zone $2)::date = \
-             (r.started at time zone $2)::date then 'HH24:MI' else 'FMDD Mon, HH24:MI' end) \
+             (r.started at time zone $2)::date then 'HH24:MI' else 'FMDD Mon, HH24:MI' end), \
+             extract(epoch from (r.started at time zone $2) - (r.started at time zone 'UTC'))::float8 \
              from run r join experiment e on e.id = r.experiment where r.id = $1 and r.deleted is null",
             &[&id, &zone],
         )
@@ -961,7 +1090,7 @@ pub async fn around(db: &Db, zone: &str, id: &str) -> Result<Option<Around>, Err
     let experiment: i64 = row.get(0);
     let curves = q
         .query(
-            "select key, unit, x_label from metric where experiment = $1 and kind = 'curve' order by seq, key",
+            "select key, unit, x_label, chart from metric where experiment = $1 and kind = 'curve' order by seq, key",
             &[&experiment],
         )
         .await?
@@ -970,6 +1099,7 @@ pub async fn around(db: &Db, zone: &str, id: &str) -> Result<Option<Around>, Err
             key: m.get(0),
             unit: m.get(1),
             x_label: m.get(2),
+            chart: m.get(3),
         })
         .collect();
     let raws: Vec<Raw> = q
@@ -1006,5 +1136,6 @@ pub async fn around(db: &Db, zone: &str, id: &str) -> Result<Option<Around>, Err
         },
         curves,
         varying: found.between.into_iter().chain(found.inside).collect(),
+        offset: row.get::<_, Option<f64>>(4).unwrap_or(0.0),
     }))
 }

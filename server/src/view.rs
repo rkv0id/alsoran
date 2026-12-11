@@ -144,9 +144,15 @@ fn enc(text: &str) -> String {
 
 /// The experiment's address with its current choices, and some of them changed.
 /// The parts of an experiment's address that say what is shown.
-fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 9] {
-    let [log, smooth, x, by] = ask.view().parts();
-    [
+fn asked(e: &Experiment, ask: &Ask) -> Vec<(&'static str, Option<String>)> {
+    let mut parts = own_parts(e, ask);
+    parts.extend(ask.view().parts());
+    parts
+}
+
+/// The parts that are the experiment screen's own: everything but how charts are drawn.
+fn own_parts(e: &Experiment, ask: &Ask) -> Vec<(&'static str, Option<String>)> {
+    vec![
         ("sort", (e.sort != "variant").then(|| e.sort.clone())),
         ("dir", e.down.then(|| "down".to_string())),
         (
@@ -157,15 +163,11 @@ fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 9] {
         ),
         ("split", e.split.as_ref().map(|s| s.key.clone())),
         ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
-        log,
-        smooth,
-        x,
-        by,
     ]
 }
 
-/// A long list of choices as one drop-down instead of a wall of links. Choosing asks for the
-/// same screen with that one part changed; without scripts, a button does the asking.
+/// A long list of choices as one drop-down instead of a wall of links. Each choice is a link
+/// to the same screen with that one part changed.
 fn chooser(
     e: &Experiment,
     ask: &Ask,
@@ -175,21 +177,19 @@ fn chooser(
     options: &[(String, String)],
     on: Option<&str>,
 ) -> Markup {
-    let chosen = on.filter(|on| options.iter().any(|(value, _)| value == on));
-    html! {
-        form.choose method="get" action=(format!("/p/{}/{}", e.project, e.name)) {
-            @for (name, value) in asked(e, ask) {
-                @if let Some(value) = value.filter(|_| name != part && !drop.contains(&name)) {
-                    input type="hidden" name=(name) value=(value);
-                }
-            }
-            select name=(part) aria-label=(label) onchange="this.form.submit()" {
-                @if chosen.is_none() { option value="" disabled selected hidden { (options.len()) " to choose from" } }
-                @for (value, words) in options { option value=(value) selected[chosen == Some(value.as_str())] { (words) } }
-            }
-            noscript { button.link { "Show" } }
-        }
-    }
+    let items: Vec<(String, String, bool)> = options
+        .iter()
+        .map(|(value, words)| {
+            let mut change = vec![(part, Some(value.as_str()))];
+            change.extend(drop.iter().map(|name| (*name, None)));
+            (
+                words.clone(),
+                link(e, ask, &change),
+                on == Some(value.as_str()),
+            )
+        })
+        .collect();
+    chart::menu(label, true, &items)
 }
 
 /// More choices than this, and links give way to a drop-down.
@@ -333,9 +333,10 @@ pub fn files_panel(f: &Files) -> Markup {
                 script src=(assets::COPY_HREF.as_str()) defer {}
             }
             @if f.store {
+                // The browser's own file button is hidden behind a word. Choosing sends at once.
                 form.up method="post" enctype="multipart/form-data" action=(format!("/edit/files/{}", f.address)) {
-                    input type="file" name="file" multiple required;
-                    button.link { "Add" }
+                    label.act { "Add files" input type="file" name="file" multiple required onchange="this.form.submit()"; }
+                    noscript { button.link { "Send" } }
                 }
             } @else if f.files.is_empty() {
                 p.small { "No file store is set." }
@@ -384,40 +385,45 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                     (table(e, ask))
                     @if let Some(chart) = &e.chart {
                         @let look = ask.view();
-                        @let log = look.log(&chart.key);
-                        @let by = chart.x_label.as_deref().unwrap_or("");
+                        @let on = if look.on == chart::On::Elapsed && chart.timed { chart::On::Elapsed } else { chart::On::Own };
+                        @let by = on.by(chart.x_label.as_deref());
+                        @let (log, logx) = (look.log(&chart.key), look.log_x());
+                        @let here = |look: &chart::View| relook(e, ask, look);
+                        @let hidden: Vec<(&str, String)> = own_parts(e, ask).into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
                         section.panel {
-                            header {
+                            header.wide {
                                 h2 { (with_unit(&chart.key, chart.unit.as_ref())) }
-                                span {
-                                    (chart::scale_link(&relook(e, ask, &look.switched(&chart.key)), log))
-                                    " · " (chart::smooth_link(&relook(e, ask, &look.smoother()), look.smooth))
-                                    @if look.range(chart.x_label.as_deref()).is_some() { " · " (chart::whole_link(&relook(e, ask, &look.whole()))) }
-                                    span.hint { " · line: mean of the variant · band: spread over repeats" }
-                                }
+                                (chart::strip(&look, &format!("/p/{}/{}", e.project, e.name), &hidden, &here, chart::Strip {
+                                    ons: if chart.timed { &[chart::On::Own, chart::On::Elapsed] } else { &[] },
+                                    own: chart.x_label.as_deref().unwrap_or(""),
+                                    live: e.counts.running > 0,
+                                    chart: Some(chart::switches(&look, &chart.key, false, &here)),
+                                    hint: false,
+                                }))
                             }
                             (chart::lines(&chart.key, &chart.series.iter().map(|s| {
                                 let (class, dashed) = chart::class(s.colour);
                                 // Smoothed, the mean moves and the spread around it stays as it was.
-                                let means: Vec<f64> = s.points.iter().map(|p| p.1).collect();
-                                let smooth = chart::smoothed(&means, look.smooth);
+                                let (xs, means): (Vec<f64>, Vec<f64>) = s.points.iter().map(|p| (p.0, p.1)).unzip();
+                                let smooth = chart::smoothed(&xs, &means, look.smooth, logx);
                                 Line {
                                     name: s.variant.clone(), class, dashed,
                                     points: s.points.iter().zip(&smooth).map(|(p, y)| (p.0, *y, p.2)).collect(),
                                     thin: s.live.clone(),
                                     range: Vec::new(),
-                                    raw: if look.smooth > 0 && s.points.len() >= 3 { s.points.iter().map(|p| (p.0, p.1)).collect() } else { Vec::new() },
+                                    raw: if look.smooth.on() && s.points.len() >= 3 { s.points.iter().map(|p| (p.0, p.1)).collect() } else { Vec::new() },
+                                    own: None,
                                 }
-                            }).collect::<Vec<_>>(), chart.x, chart.y, chart::Look { named: true, log, by }))
+                            }).collect::<Vec<_>>(), chart.x, chart.y, chart::Look { named: true, log, logx, on, offset: 0.0, by }))
                             div.legend {
                                 @for s in chart.series.iter().filter(|s| s.colour.is_some()) {
                                     span { (swatch(s.colour)) (s.variant) }
                                 }
                                 @let grey = chart.series.iter().filter(|s| s.colour.is_none()).count();
                                 @if grey > 0 { span { (swatch(None)) (grey) " more" } }
-                                @if chart.series.iter().any(|s| !s.live.is_empty()) { span { "thin: still running" } }
+                                span { "line: mean · band: spread over repeats" @if chart.series.iter().any(|s| !s.live.is_empty()) { " · thin: still running" } }
                                 span.grow {}
-                                span { (chart.x_label.as_deref().filter(|x| !x.is_empty()).unwrap_or("x")) }
+                                span { @if on == chart::On::Elapsed { "time since each start" } @else { (chart.x_label.as_deref().filter(|x| !x.is_empty()).unwrap_or("steps")) } }
                             }
                         }
                     }
@@ -759,7 +765,13 @@ fn text<'a>(run: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// `look`: what the address asks of the charts.
-pub fn run(run: &Value, around: &Around, files: &Files, look: &chart::View) -> Markup {
+pub fn run(
+    run: &Value,
+    points: &crate::read::Points,
+    around: &Around,
+    files: &Files,
+    look: &chart::View,
+) -> Markup {
     let status = text(run, "status").unwrap_or("running");
     let repeat = model::words(Some(&run["repeat"]).filter(|r| !r.is_null()));
     let variant = text(run, "variant").unwrap_or("default");
@@ -879,40 +891,8 @@ pub fn run(run: &Value, around: &Around, files: &Files, look: &chart::View) -> M
                         }
                     }
                 }
-                @let here = |look: &chart::View| { let query = look.query(); if query.is_empty() { format!("/r/{id}") } else { format!("/r/{id}?{query}") } };
-                @if !curves.is_empty() {
-                    // What changes every chart of the run at once.
-                    p.drawn {
-                        (chart::smooth_link(&here(&look.smoother()), look.smooth))
-                        @if look.zoom.is_some() { " · " (chart::whole_link(&here(&look.whole()))) }
-                        span.hint { " · drag across a chart to zoom" }
-                    }
-                }
-                div.two {
-                    @for (key, curve) in curves.iter().take(12) {
-                        @let meta = around.curves.iter().find(|c| c.key == *key);
-                        @let by = meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty());
-                        @let floats = |field: &str| -> Vec<f64> { curve[field].as_array().into_iter().flatten().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect() };
-                        @let zoom = look.range(by);
-                        @let spots = chart::shape(&floats("xs"), &floats("ys"), &floats("lo"), &floats("hi"), zoom, chart::DRAWN);
-                        @let log = look.log(key);
-                        section.panel {
-                            header {
-                                h2 { (with_unit(key, meta.and_then(|m| m.unit.as_ref()))) }
-                                span {
-                                    (chart::scale_link(&here(&look.switched(key)), log))
-                                    @if let Some(x) = by { span.hint { " · by " (x) } }
-                                }
-                            }
-                            @if spots.is_empty() { p.small { "Nothing in this stretch." } } @else {
-                                @let line = Line::of("this run".into(), "c0", false, &spots, look.smooth);
-                                @let (xs, ys) = chart::span(std::slice::from_ref(&line));
-                                (chart::lines(key, std::slice::from_ref(&line), zoom.unwrap_or(xs), ys, chart::Look { named: false, log, by: by.unwrap_or("") }))
-                            }
-                        }
-                    }
-                }
-                @if curves.len() > 12 { p.small { "The first 12 curves are drawn. All " (curves.len()) " are in the table." } }
+                (run_charts(id, run, points, around, look))
+
             }
             div.col {
                 (files_panel(files))
@@ -928,6 +908,175 @@ pub fn run(run: &Value, around: &Around, files: &Files, look: &chart::View) -> M
                 }))
             }
         }
+    }
+}
+
+/// One chart of a run: the curves that name the same chart and run along the same x. A
+/// curve that names no chart has one of its own.
+struct Group<'a> {
+    name: &'a str,
+    by: Option<&'a str>,
+    keys: Vec<&'a str>,
+    shared: bool,
+}
+
+fn groups<'a>(points: &'a crate::read::Points, around: &'a Around) -> Vec<Group<'a>> {
+    // In the order the experiment first saw them, then whatever it has no word on.
+    let mut keys: Vec<&str> = around
+        .curves
+        .iter()
+        .map(|c| c.key.as_str())
+        .filter(|key| points.curves.contains_key(*key))
+        .collect();
+    for key in points.curves.keys() {
+        if !keys.contains(&key.as_str()) {
+            keys.push(key);
+        }
+    }
+    let mut out: Vec<Group> = Vec::new();
+    for key in keys {
+        let meta = around.curves.iter().find(|c| c.key == key);
+        let by = meta
+            .and_then(|m| m.x_label.as_deref())
+            .filter(|x| !x.is_empty());
+        let chart = meta
+            .and_then(|m| m.chart.as_deref())
+            .filter(|c| !c.is_empty());
+        let home = chart.and_then(|chart| {
+            out.iter_mut()
+                .find(|g| g.shared && g.name == chart && g.by == by)
+        });
+        match home {
+            Some(group) => group.keys.push(key),
+            None => out.push(Group {
+                name: chart.unwrap_or(key),
+                by,
+                keys: vec![key],
+                shared: chart.is_some(),
+            }),
+        }
+    }
+    out
+}
+
+/// The most charts a run's screen draws.
+const CHARTS: usize = 12;
+
+/// The charts of a run under the strip that changes them all.
+fn run_charts(
+    id: &str,
+    run: &Value,
+    points: &crate::read::Points,
+    around: &Around,
+    look: &chart::View,
+) -> Markup {
+    use chart::On;
+    let here = |look: &chart::View| {
+        let query = look.query();
+        if query.is_empty() {
+            format!("/r/{id}")
+        } else {
+            format!("/r/{id}?{query}")
+        }
+    };
+    let groups = groups(points, around);
+    let started = run["started"].as_f64().unwrap_or(0.0);
+    let timed = points.curves.values().any(|c| !c.ts.is_empty());
+    let on = if timed { look.on } else { On::Own };
+    // What the metrics' own x is called on the strip: its name when they agree on one.
+    let mut names: Vec<&str> = groups.iter().filter_map(|g| g.by).collect();
+    names.dedup();
+    let own = match names.as_slice() {
+        [one] if groups.iter().all(|g| g.by.is_some()) => one,
+        [] => "steps",
+        _ => "as sent",
+    };
+    let unit = |key: &str| {
+        around
+            .curves
+            .iter()
+            .find(|c| c.key == key)
+            .and_then(|m| m.unit.as_ref())
+    };
+    html! {
+        @if !groups.is_empty() {
+            (chart::strip(look, &format!("/r/{id}"), &[], &here, chart::Strip {
+                ons: if timed { &On::ALL } else { &[] },
+                own,
+                live: text(run, "status") == Some("running"),
+                chart: None,
+                hint: true,
+            }))
+        }
+        div.two {
+            @for group in groups.iter().take(CHARTS) {
+                @let by = on.by(group.by);
+                // Each curve along the x the screen runs on. One sent without times has no
+                // place on a time axis.
+                @let across: Vec<(usize, &str, &crate::read::Curve, std::borrow::Cow<[f64]>)> = group.keys.iter().enumerate().filter_map(|(at, key)| {
+                    let curve = points.curves.get(*key)?;
+                    let xs = match on {
+                        On::Own => std::borrow::Cow::Borrowed(curve.xs.as_slice()),
+                        _ if curve.ts.is_empty() => return None,
+                        On::Elapsed => std::borrow::Cow::Borrowed(curve.ts.as_slice()),
+                        On::Clock => std::borrow::Cow::Owned(curve.ts.iter().map(|t| started + t).collect()),
+                    };
+                    Some((at, *key, curve, xs))
+                }).collect();
+                @let extent = across.iter().flat_map(|a| a.3.iter().copied()).filter(|x| x.is_finite())
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| (a.0.min(x), a.1.max(x)));
+                @let range = look.range(by, extent.0.is_finite().then_some(extent));
+                @let logx = look.log_x();
+                // The curve the y-axis is read for: the one asked for, else the first.
+                @let read = group.keys.iter().copied().find(|key| look.read.iter().any(|r| r == key)).unwrap_or(group.keys[0]);
+                @let drawn: Vec<(&str, Line)> = across.iter().map(|(at, key, curve, xs)| {
+                    let kept = chart::Kept { xs, ys: &curve.ys, lo: &curve.lo, hi: &curve.hi, counts: &curve.counts };
+                    let places = chart::place(kept, look.smooth, range, logx, chart::DRAWN);
+                    let (class, dashed) = chart::class(Some(*at));
+                    let name = if group.keys.len() == 1 { "this run" } else { key };
+                    (*key, Line::of(name.to_string(), class, dashed, &places, look.smooth.on()))
+                }).filter(|(_, line)| !line.points.is_empty()).collect();
+                // Which curves the y-axis shown can be read for: the one asked for and those
+                // like it. The others keep their shape alone, each against an axis of its own.
+                @let units = |key: &str| unit(key).map(String::as_str);
+                @let host = drawn.iter().position(|(key, _)| *key == read).unwrap_or(0);
+                @let fits: Vec<bool> = drawn.iter().map(|(key, line)| drawn.get(host).is_some_and(|(to, like)| chart::alike(line, units(key), like, units(to)))).collect();
+                @let guests: Vec<&str> = drawn.iter().zip(&fits).filter(|(_, fits)| !**fits).map(|((key, _), _)| *key).collect();
+                @let lines: Vec<Line> = drawn.into_iter().zip(&fits).map(|((_, line), fits)| if *fits { line } else { line.fitted() }).collect();
+                section.panel {
+                    header {
+                        h2 { (with_unit(group.name, unit(read))) }
+                        (chart::switches(look, read, chart::spikes(&lines), &here))
+                    }
+                    @if lines.is_empty() {
+                        p.small { @if across.is_empty() { "No times: these points were sent without them." } @else { "Nothing in this stretch." } }
+                    } @else {
+                        @let (xs, ys) = chart::span(&lines, look.whole_y(read));
+                        (chart::lines(group.name, &lines, range.unwrap_or(xs), ys, chart::Look {
+                            named: false, log: look.log(read), logx, on, offset: around.offset, by,
+                        }))
+                    }
+                    @let words = match on { On::Own => group.by.unwrap_or(""), On::Elapsed => "time since the start", On::Clock => "time of day" };
+                    @if group.keys.len() > 1 || !words.is_empty() {
+                        div.foot {
+                            div.legend {
+                                @if group.keys.len() > 1 {
+                                    @for (at, key) in group.keys.iter().enumerate() {
+                                        @let other = guests.contains(key);
+                                        a.on[*key == read].off[other] href=(here(&look.reading(key, &group.keys)))
+                                            title=(if other { "Read the axis for this curve" } else { "On the axis shown" }) {
+                                            (swatch(Some(at))) (with_unit(key, unit(key)))
+                                        }
+                                    }
+                                }
+                            }
+                            span.by { (words) }
+                        }
+                    }
+                }
+            }
+        }
+        @if groups.len() > CHARTS { p.small { "The first " (CHARTS) " charts are drawn. Every curve is in the table." } }
     }
 }
 

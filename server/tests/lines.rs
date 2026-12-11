@@ -39,8 +39,11 @@ fn point(run: &str, n: i64, x: f64, y: f64) -> String {
     json!({"run": run, "n": n, "t": "point", "key": "loss", "x": x, "y": y}).to_string()
 }
 
+/// The run with its points, as `/r/<id>.json?points=1` gives it.
 async fn read(db: &Db, run: &str) -> Value {
-    run_json(db, run, true).await.unwrap().expect("run exists")
+    let said = run_json(db, run).await.unwrap().expect("run exists");
+    let points = alsoran_server::read::points(db, run).await.unwrap();
+    serde_json::from_str(&alsoran_server::read::whole(&said, &points).unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -116,7 +119,7 @@ async fn nothing_applies_before_a_start() {
     let run = run_id("nostart");
     let next = apply_batch(&db, &point(&run, 0, 1.0, 1.0)).await.unwrap();
     assert_eq!(next.next[&run], 0);
-    assert!(run_json(&db, &run, false).await.unwrap().is_none());
+    assert!(run_json(&db, &run).await.unwrap().is_none());
 }
 
 fn floats(curve: &Value, field: &str) -> Vec<f64> {

@@ -348,12 +348,9 @@ async fn a_run_that_says_nothing_reads_as_silent_unless_it_turned_beats_off() {
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     let state = |run: Option<Value>| run.unwrap()["status"].as_str().unwrap().to_string();
+    assert_eq!(state(read::run_json(&db, &quiet).await.unwrap()), "silent");
     assert_eq!(
-        state(read::run_json(&db, &quiet, false).await.unwrap()),
-        "silent"
-    );
-    assert_eq!(
-        state(read::run_json(&db, &patient, false).await.unwrap()),
+        state(read::run_json(&db, &patient).await.unwrap()),
         "running"
     );
     let e = load(&db, &p, Ask::default()).await;
@@ -366,7 +363,7 @@ async fn a_run_that_says_nothing_reads_as_silent_unless_it_turned_beats_off() {
     .await
     .unwrap();
     assert_eq!(
-        state(read::run_json(&db, &quiet, false).await.unwrap()),
+        state(read::run_json(&db, &quiet).await.unwrap()),
         "finished"
     );
 }
@@ -401,27 +398,34 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
     }
     assert!(!html.contains("<b>bold</b>") && !html.contains("<i>not"));
 
-    let run = read::run_json(&db, &id, true).await.unwrap().unwrap();
+    let run = read::run_json(&db, &id).await.unwrap().unwrap();
     let around = model::around(&db, "UTC", &id).await.unwrap().unwrap();
     assert_eq!(around.when, "1 Jan, 00:00 to 00:41");
-    let html = view::run(&run, &around, &view::Files::none(), &View::default()).into_string();
-    // Linear unless the address asks: the switch is offered, the plot says nothing of logs.
-    assert!(html.contains(&format!("href=\"/r/{id}?log=loss\"")) && html.contains("log scale"));
-    assert!(!html.contains(" log "));
+    let points = read::points(&db, &id).await.unwrap();
+    let draw =
+        |look: &View| view::run(&run, &points, &around, &view::Files::none(), look).into_string();
+    let html = draw(&View::default());
+    // Linear unless the address asks: the switches are offered and off, the plot says
+    // nothing of logs, and nothing is smoothed.
+    assert!(html.contains(&format!("href=\"/r/{id}?log=loss\"")) && html.contains(">log y<"));
+    assert!(html.contains(&format!("href=\"/r/{id}?logx=1\"")) && html.contains(">log x<"));
+    assert!(!html.contains(" log 1000\"") && !html.contains("aria-pressed=\"true\""));
+    assert!(html.contains("data-ax=\"lin 0 n 0\"") && !html.contains("data-of="));
+    // No point came with its time: no choice of x-axis is offered.
+    assert!(!html.contains("x-axis"));
     // Asked for: the plot says so for the hover readout, and the switch leads back.
-    let logged = view::run(
-        &run,
-        &around,
-        &view::Files::none(),
-        &View::default().switched("loss"),
-    )
-    .into_string();
-    assert!(logged.contains(" log 1000\"") && logged.contains("linear scale"));
+    let logged = draw(&View::default().switched("loss"));
+    assert!(logged.contains(" log 1000\"") && logged.contains("aria-pressed=\"true\""));
     assert!(logged.contains(&format!("href=\"/r/{id}\"")));
-    // Smoothed: the line as sent lies under it, and the link leads one step on.
+    // Nothing is smoothed until asked: the kinds are offered, and no slider for how much.
+    assert!(html.contains(&format!("href=\"/r/{id}?smooth=ema&amp;strength=0.5\"")));
+    assert!(!html.contains("type=\"range\""));
+    // Smoothed, as 0.1 asked for it: the line as sent lies under it, the kind in force is
+    // named, and how much is a slider.
     let look = View::read(&|part| (part == "smooth").then(|| "1".to_string()));
-    let smooth = view::run(&run, &around, &view::Files::none(), &look).into_string();
-    assert!(smooth.contains("smoother") && smooth.contains(&format!("href=\"/r/{id}?smooth=2\"")));
+    let smooth = draw(&look);
+    assert!(smooth.contains("data-of=") && smooth.contains("type=\"range\""));
+    assert!(smooth.contains("<summary class=\"on\" aria-label=\"Smoothing\">Gaussian</summary>"));
     // Zoomed past everything that was sent: the chart says so and the way out is offered.
     let zoomed = |by: &'static str| {
         View::read(&move |part| match part {
@@ -430,10 +434,10 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
             _ => None,
         })
     };
-    let far = view::run(&run, &around, &view::Files::none(), &zoomed("steps")).into_string();
+    let far = draw(&zoomed("steps"));
     assert!(far.contains("Nothing in this stretch.") && far.contains("zoom out"));
     // A zoom made along another x-axis leaves this chart whole.
-    let other = view::run(&run, &around, &view::Files::none(), &zoomed("seconds")).into_string();
+    let other = draw(&zoomed("seconds"));
     assert!(!other.contains("Nothing in this stretch.") && other.contains("zoom out"));
     for expected in [
         "&lt;script&gt;alert(1)&lt;/script&gt;",
@@ -446,6 +450,36 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
         assert!(html.contains(expected), "missing {expected}");
     }
     assert!(!html.contains("<script>"));
+
+    // Two curves in one chart, each point with its time: the x-axis is a choice, the curve
+    // read against the y-axis is another, and the other is fitted to the plot's height.
+    let lines = vec![
+        json!({"t": "metric", "key": "loss", "chart": "training", "x_label": "steps"}),
+        json!({"t": "metric", "key": "step size", "chart": "training", "x_label": "steps"}),
+        json!({"t": "point", "key": "loss", "xs": [1, 2, 3], "ys": [3.0, 2.0, 1.0], "ats": [10.0, 20.0, 30.0]}),
+        json!({"t": "point", "key": "step size", "xs": [1, 2, 3], "ys": [0.01, 0.02, 0.005], "ats": [10.0, 20.0, 30.0]}),
+        json!({"t": "end", "status": "finished", "ended": 60.0}),
+    ];
+    let id = send(&db, &p, json!({"variant": "timed", "started": 0.0}), lines).await;
+    let run = read::run_json(&db, &id).await.unwrap().unwrap();
+    let around = model::around(&db, "UTC", &id).await.unwrap().unwrap();
+    let points = read::points(&db, &id).await.unwrap();
+    let draw =
+        |look: &View| view::run(&run, &points, &around, &view::Files::none(), look).into_string();
+    let html = draw(&View::default());
+    assert!(html.contains("x-axis") && html.contains(&format!("href=\"/r/{id}?on=time\"")));
+    assert_eq!(html.matches("class=\"chart").count(), 1);
+    assert!(html.contains("<h2>training</h2>"));
+    assert!(html.contains(" guest\" data-n=\"step size\" data-y=\"0.005 0.02\""));
+    assert!(html.contains(&format!("href=\"/r/{id}?read=step%20size\"")));
+    // Read against the other curve: the first becomes the guest.
+    let look = View::read(&|part| (part == "read").then(|| "step size".to_string()));
+    let other = draw(&look);
+    assert!(other.contains(" guest\" data-n=\"loss\" data-y=\"1 3\""));
+    // On time, the plot says so for the readout and the foot names the axis.
+    let look = View::read(&|part| (part == "on").then(|| "time".to_string()));
+    let timed = draw(&look);
+    assert!(timed.contains("data-ax=\"lin 0 e 0\"") && timed.contains("time since the start"));
 
     // An experiment nobody sent, a run nobody sent.
     assert!(model::experiment(&db, "UTC", &p, "nope", &ask)

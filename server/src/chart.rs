@@ -1,5 +1,6 @@
 //! Charts drawn by the server. The plot is an SVG that stretches with the screen; the words
-//! around it are plain HTML at their own size, placed by percentages. No script.
+//! around it are plain HTML at their own size, placed by percentages. Every chart reads the
+//! same without the script.
 
 use crate::stats::{labels, log_ticks, short, ticks, Stat};
 use maud::{html, Markup, PreEscaped};
@@ -19,10 +20,10 @@ pub struct Line {
     pub range: Vec<(f64, f64)>,
     /// The line as sent, drawn faint under a smoothed one. Empty: `points` are as sent.
     pub raw: Vec<(f64, f64)>,
+    /// A curve read against another axis than the one the chart shows: its own lowest and
+    /// highest. It is drawn faint and fitted to the plot's height, for its shape alone.
+    pub own: Option<(f64, f64)>,
 }
-
-/// One place on a curve as it is drawn: x, the value, and the lowest and highest sent there.
-pub type Spot = (f64, f64, f64, f64);
 
 /// At most this many places are drawn of one curve: about two for each pixel across.
 pub const DRAWN: usize = 600;
@@ -30,108 +31,425 @@ pub const DRAWN: usize = 600;
 /// At most this many places of one line carry their true range when the band leaves the plot.
 const CUT: usize = 40;
 
-/// What is drawn of one curve: its kept points inside `range`, joined to at most `most` places.
-/// Joining keeps the mean, the lowest and the highest, so nothing that was kept goes unseen.
-pub fn shape(
-    xs: &[f64],
-    ys: &[f64],
-    lo: &[f64],
-    hi: &[f64],
-    range: Option<(f64, f64)>,
-    most: usize,
-) -> Vec<Spot> {
-    let all: Vec<Spot> = (0..xs.len().min(ys.len()))
-        .map(|i| {
-            (
-                xs[i],
-                ys[i],
-                lo.get(i).copied().unwrap_or(ys[i]),
-                hi.get(i).copied().unwrap_or(ys[i]),
-            )
-        })
-        .filter(|s| s.0.is_finite() && s.1.is_finite())
-        .filter(|s| range.is_none_or(|(from, to)| s.0 >= from && s.0 <= to))
-        .collect();
-    let group = all.len().div_ceil(most.max(1)).max(1);
-    if group == 1 {
-        return all;
+/// How much of a log plot's height holds the values above zero, when some are not: the rest
+/// is a strip at the bottom where everything at or below zero sits.
+const ABOVE: f64 = 92.0;
+
+/// The same across: how much of a log plot's width is left of the values above zero, for
+/// everything at or below zero.
+const LEFT: f64 = 8.0;
+
+/// What x a chart runs along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum On {
+    /// What the metric itself counts: steps, examples.
+    #[default]
+    Own,
+    /// Seconds since the run started.
+    Elapsed,
+    /// The time of day.
+    Clock,
+}
+
+impl On {
+    pub const ALL: [On; 3] = [On::Own, On::Elapsed, On::Clock];
+
+    fn word(self) -> Option<&'static str> {
+        match self {
+            On::Own => None,
+            On::Elapsed => Some("time"),
+            On::Clock => Some("clock"),
+        }
     }
-    all.chunks(group)
-        .map(|part| {
-            let n = part.len() as f64;
-            (
-                part.iter().map(|s| s.0).sum::<f64>() / n,
-                part.iter().map(|s| s.1).sum::<f64>() / n,
-                part.iter().map(|s| s.2).fold(f64::INFINITY, f64::min),
-                part.iter().map(|s| s.3).fold(f64::NEG_INFINITY, f64::max),
-            )
+
+    /// The name of the x-axis a curve is drawn along: its own, or the one every curve shares.
+    /// Charts along the same axis share the hover line and the zoom.
+    pub fn by(self, own: Option<&str>) -> &str {
+        match self {
+            On::Own => own.unwrap_or(""),
+            On::Elapsed => "~time",
+            On::Clock => "~clock",
+        }
+    }
+}
+
+/// How a curve is smoothed. Gaussian and the running average look both ways from each place,
+/// so they suit a run that has ended; the two moving averages only look back, so what they
+/// drew of a run that is still going never moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Smoother {
+    #[default]
+    None,
+    Gaussian,
+    Average,
+    /// TensorBoard's exponential moving average, point by point.
+    Ema,
+    /// The same, weighed by how far apart points lie along the axis: W&B's default.
+    Twema,
+}
+
+impl Smoother {
+    pub const ALL: [(Smoother, &'static str, &'static str); 5] = [
+        (Smoother::None, "", "off"),
+        (Smoother::Gaussian, "gaussian", "Gaussian"),
+        (Smoother::Average, "average", "running average"),
+        (Smoother::Ema, "ema", "EMA"),
+        (Smoother::Twema, "twema", "time-weighted EMA"),
+    ];
+
+    fn word(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smooth {
+    pub how: Smoother,
+    /// From 0 to 1: how much.
+    pub strength: f64,
+}
+
+impl Default for Smooth {
+    fn default() -> Self {
+        Smooth {
+            how: Smoother::None,
+            strength: 0.5,
+        }
+    }
+}
+
+impl Smooth {
+    pub fn on(&self) -> bool {
+        self.how != Smoother::None
+    }
+}
+
+/// The points of one curve as they are kept, along the x the chart runs on. A list that is
+/// empty stands for "each point is its own": its own lowest and highest, one point.
+#[derive(Clone, Copy)]
+pub struct Kept<'a> {
+    pub xs: &'a [f64],
+    pub ys: &'a [f64],
+    pub lo: &'a [f64],
+    pub hi: &'a [f64],
+    pub counts: &'a [i32],
+}
+
+/// One place of a curve as it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f64,
+    /// The mean of what was sent here, and the lowest and the highest.
+    pub y: f64,
+    pub lo: f64,
+    pub hi: f64,
+    /// The value drawn: the mean, or what smoothing makes of it.
+    pub s: f64,
+    /// How far along the axis as shown, from 0 to 1, and how many points stand here.
+    pub u: f64,
+    pub w: f64,
+}
+
+/// How far along an axis a value lies, from 0 to 1. On a log axis everything at or below
+/// zero lies at the very start, and the rest shares what is left of the axis when `strip`.
+pub fn along(x: f64, low: f64, high: f64, log: bool, strip: bool) -> f64 {
+    if !log {
+        return if high > low {
+            (x - low) / (high - low)
+        } else {
+            0.5
+        };
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let left = if strip { LEFT / 100.0 } else { 0.0 };
+    let part = if high > low {
+        (x.log10() - low.log10()) / (high.log10() - low.log10())
+    } else {
+        0.5
+    };
+    left + (1.0 - left) * part
+}
+
+/// What is drawn of one curve: its kept points inside `range`, joined to at most `most`
+/// places that lie evenly along the axis as it is shown, linear or log. Joining keeps the
+/// mean, the lowest and the highest, so nothing that was kept goes unseen. A curve of fewer
+/// points is drawn point by point.
+pub fn place(
+    kept: Kept,
+    smooth: Smooth,
+    range: Option<(f64, f64)>,
+    log: bool,
+    most: usize,
+) -> Vec<Place> {
+    let n = kept.xs.len().min(kept.ys.len());
+    let count = |i: usize| kept.counts.get(i).map_or(1.0, |c| f64::from((*c).max(1)));
+    let sound: Vec<usize> = (0..n)
+        .filter(|i| kept.xs[*i].is_finite() && kept.ys[*i].is_finite())
+        .collect();
+    let extent = |of: &[usize]| {
+        of.iter()
+            .map(|i| kept.xs[*i])
+            .filter(|x| !log || *x > 0.0)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| {
+                (a.0.min(x), a.1.max(x))
+            })
+    };
+    // The smoothers that only look back run over the whole curve, zoomed or not: what they
+    // say of a point never depends on what is shown.
+    let whole = extent(&sound);
+    let strip = |of: &[usize]| log && of.iter().any(|i| kept.xs[*i] <= 0.0);
+    let back: Option<Vec<f64>> = match smooth.how {
+        Smoother::Ema => Some(ema(
+            &sound.iter().map(|i| kept.ys[*i]).collect::<Vec<_>>(),
+            &sound.iter().map(|i| count(*i)).collect::<Vec<_>>(),
+            smooth.strength,
+        )),
+        Smoother::Twema => {
+            let cut = strip(&sound);
+            Some(twema(
+                &sound
+                    .iter()
+                    .map(|i| along(kept.xs[*i], whole.0, whole.1, log, cut))
+                    .collect::<Vec<_>>(),
+                &sound.iter().map(|i| kept.ys[*i]).collect::<Vec<_>>(),
+                smooth.strength,
+            ))
+        }
+        _ => None,
+    };
+    let inside: Vec<(usize, usize)> = sound
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| range.is_none_or(|(from, to)| kept.xs[**i] >= from && kept.xs[**i] <= to))
+        .map(|(at, i)| (at, *i))
+        .collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
+    let shown: Vec<usize> = inside.iter().map(|(_, i)| *i).collect();
+    let (low, high) = extent(&shown);
+    let cut = strip(&shown);
+    let one = |at: usize, i: usize| {
+        let y = kept.ys[i];
+        Place {
+            x: kept.xs[i],
+            y,
+            lo: kept.lo.get(i).copied().unwrap_or(y),
+            hi: kept.hi.get(i).copied().unwrap_or(y),
+            s: back.as_ref().map_or(y, |back| back[at]),
+            u: along(kept.xs[i], low, high, log, cut),
+            w: count(i),
+        }
+    };
+    let mut places: Vec<Place> = if inside.len() <= most {
+        inside.iter().map(|(at, i)| one(*at, *i)).collect()
+    } else {
+        // One place for each stretch of the axis that holds anything: weighed means, and the
+        // lowest and highest of all that lies there.
+        let mut slots: Vec<Option<Place>> = vec![None; most];
+        for (at, i) in &inside {
+            let p = one(*at, *i);
+            let slot = &mut slots[((p.u * most as f64) as usize).min(most - 1)];
+            *slot = Some(match *slot {
+                None => Place {
+                    x: p.x * p.w,
+                    y: p.y * p.w,
+                    s: p.s * p.w,
+                    ..p
+                },
+                Some(have) => Place {
+                    x: have.x + p.x * p.w,
+                    y: have.y + p.y * p.w,
+                    s: have.s + p.s * p.w,
+                    lo: have.lo.min(p.lo),
+                    hi: have.hi.max(p.hi),
+                    u: 0.0,
+                    w: have.w + p.w,
+                },
+            });
+        }
+        slots
+            .into_iter()
+            .flatten()
+            .map(|sum| {
+                let x = sum.x / sum.w;
+                Place {
+                    x,
+                    y: sum.y / sum.w,
+                    s: sum.s / sum.w,
+                    u: along(x, low, high, log, cut),
+                    ..sum
+                }
+            })
+            .collect()
+    };
+    places.sort_by(|a, b| a.u.total_cmp(&b.u).then(a.x.total_cmp(&b.x)));
+    match smooth.how {
+        // At full strength a place is read with all that lies within about a sixth of the
+        // plot on either side.
+        Smoother::Gaussian => around(&mut places, 0.08 * smooth.strength.powi(2), true),
+        Smoother::Average => around(&mut places, 0.1 * smooth.strength.powi(2), false),
+        _ => {}
+    }
+    places
+}
+
+/// Smooths by what lies around each place, the same on both sides, weighed by how many
+/// points stand there. `reach` is a share of the axis as shown: the width of a bell
+/// (Gaussian), or how far a flat window reaches each way (running average). Distance is
+/// measured along the axis, so unevenly spaced points and log axes need nothing special.
+fn around(places: &mut [Place], reach: f64, bell: bool) {
+    if places.len() < 3 || reach <= 0.0 {
+        return;
+    }
+    let far = if bell { 3.0 * reach } else { reach };
+    let mut first = 0;
+    let smoothed: Vec<f64> = (0..places.len())
+        .map(|i| {
+            let here = places[i].u;
+            while places[first].u < here - far {
+                first += 1;
+            }
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for p in places[first..].iter().take_while(|p| p.u <= here + far) {
+                let k = if bell {
+                    p.w * (-0.5 * ((p.u - here) / reach).powi(2)).exp()
+                } else {
+                    p.w
+                };
+                sum += k * p.y;
+                weight += k;
+            }
+            if weight > 0.0 {
+                sum / weight
+            } else {
+                places[i].y
+            }
+        })
+        .collect();
+    for (place, s) in places.iter_mut().zip(smoothed) {
+        place.s = s;
+    }
+}
+
+/// TensorBoard's smoothing: each value is `weight` parts what came before and the rest
+/// itself, corrected so the start is not pulled towards zero. A stretch that stands for
+/// several points counts as that many steps at its mean.
+pub fn ema(ys: &[f64], counts: &[f64], weight: f64) -> Vec<f64> {
+    let weight = weight.clamp(0.0, 0.999);
+    let (mut last, mut seen) = (0.0, 0.0);
+    ys.iter()
+        .zip(counts)
+        .map(|(y, n)| {
+            let keep = weight.powf(*n);
+            last = last * keep + (1.0 - keep) * y;
+            seen += n;
+            let debias = 1.0 - weight.powf(seen);
+            if debias > 0.0 {
+                last / debias
+            } else {
+                *y
+            }
         })
         .collect()
 }
 
-/// A running average around each point: light at level 1, heavy at level 2. Points count
-/// for less the farther they are, the same on both sides, so the smoothed line runs through
-/// the middle of the noise without trailing behind it. How far it reaches grows with the
-/// number of points, so a curve of a hundred points and one of a thousand look alike.
-pub fn smoothed(ys: &[f64], level: u8) -> Vec<f64> {
-    if level == 0 || ys.len() < 3 {
-        return ys.to_vec();
-    }
-    let reach = (ys.len() as f64 / if level == 1 { 100.0 } else { 25.0 }).max(1.5);
-    let keep = (-1.0 / reach).exp();
-    // The weighted sums of what lies at or before each point, and at or after it.
-    let run = |order: &mut dyn Iterator<Item = usize>| {
-        let mut out = vec![(0.0, 0.0); ys.len()];
-        let (mut sum, mut weight) = (0.0, 0.0);
-        for i in order {
-            sum = sum * keep + ys[i];
-            weight = weight * keep + 1.0;
-            out[i] = (sum, weight);
-        }
-        out
-    };
-    let before = run(&mut (0..ys.len()));
-    let after = run(&mut (0..ys.len()).rev());
-    (0..ys.len())
-        .map(|i| (before[i].0 + after[i].0 - ys[i]) / (before[i].1 + after[i].1 - 1.0))
+/// W&B's time-weighted smoothing: as `ema`, but a value counts for less the farther back it
+/// lies along the axis (`us`, from 0 to 1), not the more points came after it.
+pub fn twema(us: &[f64], ys: &[f64], strength: f64) -> Vec<f64> {
+    // As W&B computes it: the square root of the setting, over a thousandth of the axis.
+    let weight = strength.max(0.0).sqrt().min(0.999);
+    let (mut last, mut debias, mut before) = (0.0, 0.0, None::<f64>);
+    us.iter()
+        .zip(ys)
+        .map(|(u, y)| {
+            let change = before.map_or(0.0, |b| (u - b).max(0.0)) * 1000.0;
+            before = Some(*u);
+            let keep = weight.powf(change);
+            last = last * keep + y;
+            debias = debias * keep + 1.0;
+            last / debias
+        })
         .collect()
+}
+
+/// A line that already is one value a stretch of the axis, such as the mean of a variant,
+/// smoothed along `xs`.
+pub fn smoothed(xs: &[f64], ys: &[f64], smooth: Smooth, log: bool) -> Vec<f64> {
+    let kept = Kept {
+        xs,
+        ys,
+        lo: &[],
+        hi: &[],
+        counts: &[],
+    };
+    let places = place(kept, smooth, None, log, usize::MAX);
+    if places.len() == ys.len() {
+        places.iter().map(|p| p.s).collect()
+    } else {
+        ys.to_vec()
+    }
 }
 
 impl Line {
-    /// One curve of one run, from its places: smoothed when asked, with the band of what was
-    /// sent when a place stands for several values.
-    pub fn of(name: String, class: &'static str, dashed: bool, spots: &[Spot], smooth: u8) -> Line {
-        let ys: Vec<f64> = spots.iter().map(|s| s.1).collect();
-        let drawn = smoothed(&ys, smooth);
+    /// One curve of one run, from its places: the smoothed line over the line as sent when
+    /// `smoothed`, with the band of what was sent when a place stands for several values.
+    pub fn of(
+        name: String,
+        class: &'static str,
+        dashed: bool,
+        places: &[Place],
+        smoothed: bool,
+    ) -> Line {
         Line {
             name,
             class,
             dashed,
-            points: spots
-                .iter()
-                .zip(&drawn)
-                .map(|(s, y)| (s.0, *y, None))
-                .collect(),
+            points: places.iter().map(|p| (p.x, p.s, None)).collect(),
             thin: Vec::new(),
-            range: if spots.iter().any(|s| s.2 < s.3) {
-                spots.iter().map(|s| (s.2, s.3)).collect()
+            range: if places.iter().any(|p| p.lo < p.hi) {
+                places.iter().map(|p| (p.lo, p.hi)).collect()
             } else {
                 Vec::new()
             },
-            raw: if smooth > 0 && spots.len() >= 3 {
-                spots.iter().map(|s| (s.0, s.1)).collect()
+            raw: if smoothed && places.len() >= 3 {
+                places.iter().map(|p| (p.x, p.y)).collect()
             } else {
                 Vec::new()
             },
+            own: None,
         }
+    }
+
+    /// The same line read against an axis of its own: faint, fitted to the plot, no band.
+    pub fn fitted(mut self) -> Line {
+        let (low, high) = self
+            .points
+            .iter()
+            .map(|p| p.1)
+            .chain(self.raw.iter().map(|p| p.1))
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| {
+                (a.0.min(v), a.1.max(v))
+            });
+        self.own = Some(if high > low {
+            (low, high)
+        } else {
+            (low - 1.0, low + 1.0)
+        });
+        self.range = Vec::new();
+        self
     }
 }
 
 /// The stretch of x and of y to draw these lines over. The y-axis holds the lines whole, and
 /// of the bands of what was sent all but the farthest hundredth at each end: a few spikes do
 /// not flatten everything else. Past the axis a band runs off the edge, where the readout
-/// still gives its values.
-pub fn span(lines: &[Line]) -> ((f64, f64), (f64, f64)) {
+/// still gives its values. With `all`, the axis holds every value sent, spikes included.
+/// A line read against its own axis does not count.
+pub fn span(lines: &[Line], all: bool) -> ((f64, f64), (f64, f64)) {
     let wide = |values: &mut dyn Iterator<Item = f64>| {
         values
             .filter(|v| v.is_finite())
@@ -140,7 +458,8 @@ pub fn span(lines: &[Line]) -> ((f64, f64), (f64, f64)) {
             })
     };
     let xs = wide(&mut lines.iter().flat_map(|l| l.points.iter().map(|p| p.0)));
-    let line = wide(&mut lines.iter().flat_map(|l| {
+    let read = || lines.iter().filter(|l| l.own.is_none());
+    let line = wide(&mut read().flat_map(|l| {
         l.points
             .iter()
             .flat_map(|p| [p.1 - p.2.unwrap_or(0.0), p.1 + p.2.unwrap_or(0.0)])
@@ -152,7 +471,7 @@ pub fn span(lines: &[Line]) -> ((f64, f64), (f64, f64)) {
         values.retain(|v| v.is_finite());
         values.sort_by(f64::total_cmp);
         // With ten places or more, the single farthest one never sets the axis alone.
-        let skip = if values.len() < 10 {
+        let skip = if all || values.len() < 10 {
             0
         } else {
             values.len().div_ceil(100)
@@ -165,17 +484,11 @@ pub fn span(lines: &[Line]) -> ((f64, f64), (f64, f64)) {
         values.get(at).copied()
     };
     let low = inside(
-        lines
-            .iter()
-            .flat_map(|l| l.range.iter().map(|r| r.0))
-            .collect(),
+        read().flat_map(|l| l.range.iter().map(|r| r.0)).collect(),
         false,
     );
     let high = inside(
-        lines
-            .iter()
-            .flat_map(|l| l.range.iter().map(|r| r.1))
-            .collect(),
+        read().flat_map(|l| l.range.iter().map(|r| r.1)).collect(),
         true,
     );
     let ys = (
@@ -185,20 +498,96 @@ pub fn span(lines: &[Line]) -> ((f64, f64), (f64, f64)) {
     (xs, ys)
 }
 
+/// True when two curves of one chart can be read against one y-axis: they are in the same
+/// unit, and when they name none, their values are of a like size. A loss and a held-out
+/// loss share an axis; a loss and a step size of a thousandth do not.
+pub fn alike(a: &Line, a_unit: Option<&str>, b: &Line, b_unit: Option<&str>) -> bool {
+    let (a_unit, b_unit) = (
+        a_unit.filter(|u| !u.is_empty()),
+        b_unit.filter(|u| !u.is_empty()),
+    );
+    if a_unit != b_unit {
+        return false;
+    }
+    if a_unit.is_some() {
+        return true;
+    }
+    let size = |line: &Line| {
+        line.points
+            .iter()
+            .map(|p| p.1.abs())
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max)
+    };
+    let (a, b) = (size(a), size(b));
+    a == b || (a > 0.0 && b > 0.0 && a / b <= 20.0 && b / a <= 20.0)
+}
+
+/// True when some of what was sent lies past the y-axis `span` picks without `all`.
+pub fn spikes(lines: &[Line]) -> bool {
+    let (_, tight) = span(lines, false);
+    lines
+        .iter()
+        .filter(|l| l.own.is_none())
+        .flat_map(|l| l.range.iter())
+        .any(|r| r.0 < tight.0 || r.1 > tight.1)
+}
+
 /// What an address asks of the charts on a screen. Nothing here is stored.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
-    /// The curves on a log axis.
+    /// `log`: the curves on a log y-axis.
     pub logs: Vec<String>,
-    /// 0: as sent. 1 and 2: smoothed, and more so.
-    pub smooth: u8,
-    /// A stretch of x, and the x-axis it was picked on, such as "examples". Curves along
-    /// another x-axis stay whole.
+    /// `logx`: every chart's x-axis on a log scale.
+    pub logx: bool,
+    /// `all`: the curves whose y-axis holds every value sent, spikes included.
+    pub all: Vec<String>,
+    /// `read`: of a chart that holds several curves, the one its y-axis is read for.
+    pub read: Vec<String>,
+    /// `smooth` and `strength`.
+    pub smooth: Smooth,
+    /// `on`: what x the charts run along.
+    pub on: On,
+    /// `x` and `by`: a stretch of x, and the x-axis it was picked on, such as "examples".
+    /// Curves along another x-axis stay whole.
     pub zoom: Option<(f64, f64, String)>,
+    /// `latest`: only the newest part of each curve, following it as it grows.
+    pub latest: bool,
+}
+
+/// The share of a curve's x that `latest` shows.
+pub const LATEST: f64 = 0.2;
+
+/// A list in an address: names split by commas, with the commas inside names escaped.
+fn list(asked: Option<&str>) -> Vec<String> {
+    asked
+        .into_iter()
+        .flat_map(|list| list.split(','))
+        .filter(|key| !key.is_empty())
+        .map(|key| key.replace("%2C", ",").replace("%25", "%"))
+        .collect()
+}
+
+/// The part of an address for a list; none, and the address has no such part.
+fn listed(names: &[String]) -> Option<String> {
+    let list: Vec<String> = names
+        .iter()
+        .map(|key| key.replace('%', "%25").replace(',', "%2C"))
+        .collect();
+    (!list.is_empty()).then(|| list.join(","))
+}
+
+/// A list with one name switched: in if it was out, out if it was in.
+fn toggled(names: &[String], name: &str) -> Vec<String> {
+    let mut out: Vec<String> = names.iter().filter(|k| *k != name).cloned().collect();
+    if out.len() == names.len() {
+        out.push(name.to_string());
+    }
+    out
 }
 
 impl View {
-    /// From the parts of an address: `log`, `smooth`, `x` ("from,to") and `by`.
+    /// From the parts of an address.
     pub fn read(part: &dyn Fn(&str) -> Option<String>) -> View {
         let zoom = part("x").and_then(|x| {
             let (from, to) = x.split_once(',')?;
@@ -209,39 +598,70 @@ impl View {
             (from.is_finite() && to.is_finite() && to > from)
                 .then(|| (from, to, part("by").unwrap_or_default()))
         });
+        let strength = part("strength")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|s| s.is_finite());
+        let smooth = match part("smooth").as_deref() {
+            // As 0.1 wrote it: light and heavy.
+            Some("1") => Smooth {
+                how: Smoother::Gaussian,
+                strength: 0.35,
+            },
+            Some("2") => Smooth {
+                how: Smoother::Gaussian,
+                strength: 0.7,
+            },
+            Some(word) => Smooth {
+                how: Smoother::ALL
+                    .iter()
+                    .find(|s| s.1 == word)
+                    .map_or(Smoother::None, |s| s.0),
+                strength: strength.unwrap_or(0.5).clamp(0.01, 0.99),
+            },
+            None => Smooth::default(),
+        };
         View {
-            logs: logs(part("log").as_deref()),
-            smooth: match part("smooth").as_deref() {
-                Some("1") => 1,
-                Some("2") => 2,
-                _ => 0,
+            logs: list(part("log").as_deref()),
+            logx: part("logx").as_deref() == Some("1"),
+            all: list(part("all").as_deref()),
+            read: list(part("read").as_deref()),
+            smooth,
+            on: match part("on").as_deref() {
+                Some("time") => On::Elapsed,
+                Some("clock") => On::Clock,
+                _ => On::Own,
             },
             zoom,
+            latest: part("latest").as_deref() == Some("1"),
         }
     }
 
     /// The parts of an address that say this, in a fixed order. None: left out.
-    pub fn parts(&self) -> [(&'static str, Option<String>); 4] {
+    pub fn parts(&self) -> [(&'static str, Option<String>); 10] {
+        let zoom = self.zoom.as_ref();
         [
             ("log", listed(&self.logs)),
-            ("smooth", (self.smooth > 0).then(|| self.smooth.to_string())),
+            ("logx", self.logx.then(|| "1".to_string())),
+            ("all", listed(&self.all)),
+            ("read", listed(&self.read)),
             (
-                "x",
-                self.zoom
-                    .as_ref()
-                    .map(|(from, to, _)| format!("{from},{to}")),
+                "smooth",
+                self.smooth.on().then(|| self.smooth.how.word().to_string()),
             ),
             (
-                "by",
-                self.zoom
-                    .as_ref()
-                    .map(|z| z.2.clone())
-                    .filter(|by| !by.is_empty()),
+                "strength",
+                self.smooth
+                    .on()
+                    .then(|| format!("{}", self.smooth.strength)),
             ),
+            ("on", self.on.word().map(str::to_string)),
+            ("x", zoom.map(|(from, to, _)| format!("{from},{to}"))),
+            ("by", zoom.map(|z| z.2.clone()).filter(|by| !by.is_empty())),
+            ("latest", self.latest.then(|| "1".to_string())),
         ]
     }
 
-    /// The same as the end of an address: "log=loss&smooth=1", or nothing.
+    /// The same as the end of an address: "log=loss&smooth=ema", or nothing.
     pub fn query(&self) -> String {
         self.parts()
             .into_iter()
@@ -254,36 +674,89 @@ impl View {
         self.logs.iter().any(|k| k == key)
     }
 
-    /// With one curve's axis switched.
+    /// A log axis across. The time of day has none: its zero is a date nobody means.
+    pub fn log_x(&self) -> bool {
+        self.logx && self.on != On::Clock
+    }
+
+    pub fn whole_y(&self, key: &str) -> bool {
+        self.all.iter().any(|k| k == key)
+    }
+
+    /// With one curve's y-axis switched between linear and log.
     pub fn switched(&self, key: &str) -> View {
         View {
-            logs: logs(switched(&self.logs, key).as_deref()),
+            logs: toggled(&self.logs, key),
             ..self.clone()
         }
     }
 
-    /// One step on: as sent, smooth, smoother, and round again.
-    pub fn smoother(&self) -> View {
+    /// With the x-axes switched between linear and log.
+    pub fn switched_x(&self) -> View {
         View {
-            smooth: (self.smooth + 1) % 3,
+            logx: !self.logx,
             ..self.clone()
         }
     }
 
-    /// Without the zoom.
-    pub fn whole(&self) -> View {
+    /// With one curve's y-axis switched between following the line and holding everything.
+    pub fn switched_all(&self, key: &str) -> View {
         View {
+            all: toggled(&self.all, key),
+            ..self.clone()
+        }
+    }
+
+    /// With this curve's axis the one its chart shows, instead of any of `others`.
+    pub fn reading(&self, key: &str, others: &[&str]) -> View {
+        let mut read: Vec<String> = self
+            .read
+            .iter()
+            .filter(|k| !others.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        read.push(key.to_string());
+        View {
+            read,
+            ..self.clone()
+        }
+    }
+
+    /// Along another x. A zoom or a latest view was picked on the old one, so it goes.
+    pub fn along(&self, on: On) -> View {
+        View {
+            on,
             zoom: None,
             ..self.clone()
         }
     }
 
-    /// The zoom, for a curve along this x-axis.
-    pub fn range(&self, by: Option<&str>) -> Option<(f64, f64)> {
-        self.zoom
-            .as_ref()
-            .filter(|z| z.2 == by.unwrap_or(""))
-            .map(|z| (z.0, z.1))
+    /// Without the zoom, and not following the newest part.
+    pub fn whole(&self) -> View {
+        View {
+            zoom: None,
+            latest: false,
+            ..self.clone()
+        }
+    }
+
+    /// Following the newest part, or not.
+    pub fn following(&self, latest: bool) -> View {
+        View {
+            zoom: None,
+            latest,
+            ..self.clone()
+        }
+    }
+
+    /// The stretch of x to draw of a curve along the axis `by` that runs from `low` to `high`:
+    /// the zoom when it was made on this axis, the newest part when `latest`, else all of it.
+    pub fn range(&self, by: &str, extent: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        if let Some(zoom) = self.zoom.as_ref().filter(|z| z.2 == by) {
+            return Some((zoom.0, zoom.1));
+        }
+        let (low, high) = extent.filter(|_| self.latest)?;
+        (high > low).then_some((high - (high - low) * LATEST, high))
     }
 }
 
@@ -295,19 +768,14 @@ pub struct Look<'a> {
     /// A log axis for the values. Everything at or below zero then sits on a strip at the
     /// bottom, so nothing that was sent leaves the plot.
     pub log: bool,
-    /// What x counts, such as "examples". Charts along the same x share the hover line and
-    /// the zoom.
+    /// A log axis across, with a strip on the left for the same reason.
+    pub logx: bool,
+    /// What x is, and for the time of day how many seconds the reader's zone is ahead of UTC.
+    pub on: On,
+    pub offset: f64,
+    /// The name of the x-axis, such as "examples" or "~time". Charts along the same axis
+    /// share the hover line and the zoom.
     pub by: &'a str,
-}
-
-/// The links beside a chart that change how the charts of a screen are drawn. Each `href` is
-/// the same screen with that one change made.
-pub fn smooth_link(href: &str, smooth: u8) -> Markup {
-    html! { a.scale href=(href) { (["smooth", "smoother", "as sent"][usize::from(smooth.min(2))]) } }
-}
-
-pub fn whole_link(href: &str) -> Markup {
-    html! { a.scale href=(href) { "zoom out" } }
 }
 
 /// Four hues, then the same four dashed, then grey.
@@ -318,41 +786,117 @@ pub fn class(colour: Option<usize>) -> (&'static str, bool) {
     }
 }
 
-/// How much of a log plot's height holds the values above zero, when some are not: the rest
-/// is a strip at the bottom where everything at or below zero sits.
-const ABOVE: f64 = 92.0;
-
-/// The curves an address asks to see on a log axis: the value of its `log` part.
-pub fn logs(asked: Option<&str>) -> Vec<String> {
-    asked
-        .into_iter()
-        .flat_map(|list| list.split(','))
-        .filter(|key| !key.is_empty())
-        .map(|key| key.replace("%2C", ",").replace("%25", "%"))
-        .collect()
+/// A switch: a small square and a word, hollow when off and filled when on, like the
+/// swatches of a legend. `href` is the same screen with it flipped.
+fn switch(words: &str, on: bool, href: &str, says: &str) -> Markup {
+    html! { a.tog.on[on] href=(href) title=(says) aria-pressed=(if on { "true" } else { "false" }) { i {} (words) } }
 }
 
-/// The `log` part of an address for these curves; none, and the address has no such part.
-pub fn listed(logs: &[String]) -> Option<String> {
-    let list: Vec<String> = logs
-        .iter()
-        .map(|key| key.replace('%', "%25").replace(',', "%2C"))
-        .collect();
-    (!list.is_empty()).then(|| list.join(","))
-}
-
-/// The `log` part of an address with one curve switched: on if it was off, off if it was on.
-pub fn switched(logs: &[String], key: &str) -> Option<String> {
-    let mut keys: Vec<String> = logs.iter().filter(|k| *k != key).cloned().collect();
-    if keys.len() == logs.len() {
-        keys.push(key.to_string());
+/// The switches that belong to one chart: its values on a log axis and, when some of what
+/// was sent lies past the axis, the axis stretched to hold it. `here` gives the same screen
+/// drawn another way.
+pub fn switches(look: &View, key: &str, spikes: bool, here: &dyn Fn(&View) -> String) -> Markup {
+    let whole = look.whole_y(key);
+    html! {
+        span.togs {
+            (switch("log y", look.log(key), &here(&look.switched(key)), "The values on a log axis"))
+            @if spikes || whole {
+                (switch("spikes", whole, &here(&look.switched_all(key)), "Stretch the axis to every value sent, instead of following the line"))
+            }
+        }
     }
-    listed(&keys)
 }
 
-/// The link beside a chart that switches its axis. `href` is the same screen with the switch made.
-pub fn scale_link(href: &str, log: bool) -> Markup {
-    html! { a.scale href=(href) { @if log { "linear scale" } @else { "log scale" } } }
+/// A choice among many as one word that drops the rest down: the one in force, a caret, and
+/// each other choice a plain link. `strong` says the one in force is worth the ink.
+pub fn menu(label: &str, strong: bool, items: &[(String, String, bool)]) -> Markup {
+    let shown = items.iter().find(|item| item.2).map(|item| item.0.as_str());
+    html! {
+        details.menu {
+            summary.on[strong] aria-label=(label) {
+                @match shown { Some(words) => (words), None => { (items.len()) " to choose from" } }
+            }
+            div {
+                @for (words, href, on) in items {
+                    a.tog.on[*on] href=(href) aria-current=[on.then_some("true")] { i {} span { (words) } }
+                }
+            }
+        }
+    }
+}
+
+/// What a screen's line of choices offers beside smoothing.
+#[derive(Default)]
+pub struct Strip<'a> {
+    /// The x-axes to choose from, and what the metric's own is called: "steps". Empty: no choice.
+    pub ons: &'a [On],
+    pub own: &'a str,
+    /// Something on the screen is still running: offer to follow it.
+    pub live: bool,
+    /// The switches of the screen's one chart, when it has only one: they join the line.
+    pub chart: Option<Markup>,
+    /// Say how to zoom. Left out where the line shares its row with a title.
+    pub hint: bool,
+}
+
+/// The one line of a screen that changes every chart on it: the x-axis, its scale, the
+/// smoothing. Words and small squares, nothing boxed. Smoothing is a small form that goes to
+/// `action` with `hidden` and the rest of `look`; everything else is a link.
+pub fn strip(
+    look: &View,
+    action: &str,
+    hidden: &[(&str, String)],
+    here: &dyn Fn(&View) -> String,
+    with: Strip,
+) -> Markup {
+    let zoomed = look.zoom.is_some();
+    let hint = with.hint;
+    let view = html! {
+        div.view {
+            @if with.live || look.latest {
+                (switch("latest", look.latest, &here(&look.following(!look.latest)), "Only the newest part, following the run as it grows"))
+            }
+            span.opts {
+                span { "smoothing" }
+                @let kinds: Vec<(String, String, bool)> = Smoother::ALL.iter().map(|(how, _, says)| {
+                    let with = View { smooth: Smooth { how: *how, strength: look.smooth.strength }, ..look.clone() };
+                    (says.to_string(), here(&with), *how == look.smooth.how)
+                }).collect();
+                (menu("Smoothing", look.smooth.on(), &kinds))
+                // How much: a slider that asks as soon as it is let go.
+                @if look.smooth.on() {
+                    form.smooth method="get" action=(action) {
+                        @for (name, value) in hidden { input type="hidden" name=(name) value=(value); }
+                        @for (name, value) in look.parts() {
+                            @if let (false, Some(value)) = (name == "strength", value) {
+                                input type="hidden" name=(name) value=(value);
+                            }
+                        }
+                        input type="range" name="strength" min="0.05" max="0.99" step="0.01" value=(look.smooth.strength)
+                            aria-label="How much smoothing" title="How much";
+                        noscript { button.link { "Set" } }
+                    }
+                }
+            }
+            @if with.ons.len() > 1 {
+                span.opts {
+                    span { "x-axis" }
+                    @for on in with.ons {
+                        @let words = match on { On::Own => if with.own.is_empty() { "steps" } else { with.own }, On::Elapsed => "time", On::Clock => "clock" };
+                        a.on[*on == look.on] href=(here(&look.along(*on))) aria-current=[(*on == look.on).then_some("true")] { (words) }
+                    }
+                }
+            }
+            @if look.on != On::Clock {
+                (switch("log x", look.logx, &here(&look.switched_x().whole()), "A log axis across, on every chart"))
+            }
+            @if let Some(chart) = with.chart { (chart) }
+            @if zoomed { a.act href=(here(&look.whole())) title="Or double-click a chart" { "zoom out" } }
+            @else if with.hint { span.hint { "drag to zoom" } }
+        }
+    };
+    // On a screen of many charts the line stands alone, as a slim panel of its own.
+    html! { @if hint { div.strip { (view) } } @else { (view) } }
 }
 
 /// Draws lines over a shared x and y. Without the hover script the plot reads the same.
@@ -360,7 +904,7 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     let (named, log) = (look.named, look.log);
     // The values a log axis has to hold: the lines themselves, not their bands.
     let values = || {
-        lines.iter().flat_map(|l| {
+        lines.iter().filter(|l| l.own.is_none()).flat_map(|l| {
             l.points
                 .iter()
                 .map(|p| p.1)
@@ -385,18 +929,70 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
         y_marks.remove(0);
     }
     let (x0, x1) = if x.1 > x.0 { x } else { (x.0, x.0 + 1.0) };
-    // A thinned curve starts and ends at the middle of a stretch, a hair inside the round
-    // values it really runs between: the axis takes the round value when it is that close.
-    let (round0, round1, x_marks) = ticks(x0, x1, 4);
-    let near = (x1 - x0) * 0.03;
-    let x0 = if x0 - round0 <= near { round0 } else { x0 };
-    let x1 = if round1 - x1 <= near { round1 } else { x1 };
-    let x_marks: Vec<f64> = x_marks
-        .into_iter()
-        .filter(|m| *m >= x0 && *m <= x1)
-        .collect();
+    let every_x = || {
+        lines.iter().flat_map(|l| {
+            l.points
+                .iter()
+                .map(|p| p.0)
+                .chain(l.raw.iter().map(|p| p.0))
+                .chain(l.thin.iter().flatten().map(|p| p.0))
+        })
+    };
+    let positive_x = every_x()
+        .filter(|v| *v > 0.0 && v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| {
+            (a.0.min(v), a.1.max(v))
+        });
+    // The time of day has no log axis: its zero is a date nobody means.
+    let logx = look.logx && look.on != On::Clock && positive_x.0.is_finite();
+    let left = if logx && every_x().any(|v| v <= 0.0) {
+        LEFT
+    } else {
+        0.0
+    };
+    let (x0, x1, x_marks, x_words) = if logx {
+        // The two ends are powers of ten, as on a log axis for the values.
+        // The axis ends where the values do: across, round ends would only add empty room.
+        let low = if x0 > 0.0 { x0 } else { positive_x.0 };
+        let high = if x1 > low { x1 } else { low * 10.0 };
+        // Time is marked on round lengths of time, not on powers of ten seconds.
+        let marks = match look.on {
+            On::Own => log_ticks(low, high).2,
+            _ => crate::stats::LADDER.to_vec(),
+        };
+        let marks: Vec<f64> = marks
+            .into_iter()
+            .filter(|m| *m >= low * (1.0 - 1e-9) && *m <= high * (1.0 + 1e-9))
+            .collect();
+        let words = match look.on {
+            On::Own => labels(&marks),
+            _ => marks.iter().map(|m| crate::stats::lasting(*m)).collect(),
+        };
+        (low.log10(), high.log10(), marks, words)
+    } else if look.on != On::Own {
+        let (marks, words) = crate::stats::times(x0, x1, 4, look.on == On::Clock, look.offset);
+        (x0, x1, marks, words)
+    } else {
+        // A thinned curve starts and ends at the middle of a stretch, a hair inside the round
+        // values it really runs between: the axis takes the round value when it is that close.
+        let (round0, round1, marks) = ticks(x0, x1, 4);
+        let near = (x1 - x0) * 0.03;
+        let x0 = if x0 - round0 <= near { round0 } else { x0 };
+        let x1 = if round1 - x1 <= near { round1 } else { x1 };
+        let marks: Vec<f64> = marks.into_iter().filter(|m| *m >= x0 && *m <= x1).collect();
+        let words = labels(&marks);
+        (x0, x1, marks, words)
+    };
     let above = if strip { ABOVE } else { 100.0 };
-    let px = |x: f64| (x - x0) / (x1 - x0) * 100.0;
+    let px = |x: f64| {
+        if !logx {
+            (x - x0) / (x1 - x0) * 100.0
+        } else if x > 0.0 {
+            left + (x.log10() - x0) / (x1 - x0) * (100.0 - left)
+        } else {
+            0.0
+        }
+    };
     // Where a value would sit, down the plot in percent, were the plot tall enough.
     let place = |y: f64| {
         if !log {
@@ -414,7 +1010,14 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
             place(y)
         }
     };
-    let at = |x: f64, y: f64| format!("{:.1} {:.1}", px(x) * 10.0, py(y) * 10.0);
+    // A line read against its own axis fills the plot's height, a little inside the edges.
+    let at = |line: &Line, x: f64, y: f64| {
+        let down = match line.own {
+            Some((low, high)) => 4.0 + (high - y) / (high - low) * 92.0,
+            None => py(y),
+        };
+        format!("{:.1} {:.1}", px(x) * 10.0, down * 10.0)
+    };
 
     let mut svg = String::new();
     for mark in &y_marks {
@@ -426,6 +1029,9 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     }
     if strip {
         svg.push_str(r#"<path class="g" d="M0 1000H1000"/>"#);
+    }
+    if left > 0.0 {
+        let _ = write!(svg, r#"<path class="g" d="M{:.1} 0V1000"/>"#, left * 10.0);
     }
     // Grey first and the first row last, so the rows a reader looks at first lie on top.
     let order = || {
@@ -510,8 +1116,13 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     }
     for line in order() {
         let dash = if line.dashed { " dash" } else { "" };
+        // What the hover readout needs to turn a place on a fitted line back into a value.
+        let (guest, own) = match line.own {
+            Some((low, high)) => (" guest", format!(r#" data-y="{low} {high}""#)),
+            None => ("", String::new()),
+        };
         for thin in line.thin.iter().filter(|t| !t.is_empty()) {
-            let d: Vec<String> = thin.iter().map(|p| at(p.0, p.1)).collect();
+            let d: Vec<String> = thin.iter().map(|p| at(line, p.0, p.1)).collect();
             let _ = write!(
                 svg,
                 r#"<path class="ln thin {}{dash}" d="M{}"/>"#,
@@ -525,19 +1136,19 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
             .replace('"', "&quot;")
             .replace('<', "&lt;");
         if !line.raw.is_empty() {
-            let d: Vec<String> = line.raw.iter().map(|p| at(p.0, p.1)).collect();
+            let d: Vec<String> = line.raw.iter().map(|p| at(line, p.0, p.1)).collect();
             let _ = write!(
                 svg,
-                r#"<path class="ln raw {}" data-of="{name}" d="M{}"/>"#,
+                r#"<path class="ln raw {}{guest}" data-of="{name}" d="M{}"/>"#,
                 line.class,
                 d.join(" ")
             );
         }
         if !line.points.is_empty() {
-            let d: Vec<String> = line.points.iter().map(|p| at(p.0, p.1)).collect();
+            let d: Vec<String> = line.points.iter().map(|p| at(line, p.0, p.1)).collect();
             let _ = write!(
                 svg,
-                r#"<path class="ln {}{dash}" data-n="{name}" d="M{}"/>"#,
+                r#"<path class="ln {}{dash}{guest}" data-n="{name}"{own} d="M{}"/>"#,
                 line.class,
                 d.join(" ")
             );
@@ -547,7 +1158,7 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     // Where each coloured line ends: a dot, and a name on the highest and the lowest.
     let ends: Vec<(&Line, f64, f64)> = lines
         .iter()
-        .filter(|l| l.class != "cg")
+        .filter(|l| l.class != "cg" && l.own.is_none())
         .filter_map(|l| l.points.last().map(|p| (l, p.0, p.1)))
         .collect();
     let top = ends
@@ -564,15 +1175,23 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
         // On a log axis the two ends are powers of ten, and the last number is how far down
         // the plot the values above zero reach.
         @let range = if log { format!("{x0} {x1} {y0} {y1} log {}", above * 10.0) } else { format!("{x0} {x1} {y0} {y1}") };
-        div.chart data-r=(range) data-x=(look.by) {
+        // Across: linear or log, how wide the strip for what is at or below zero is, and
+        // what x is: a number, seconds since the start, or the time of day in a zone.
+        @let across = format!("{} {} {} {}", if logx { "log" } else { "lin" }, left * 10.0,
+            match look.on { On::Own => "n", On::Elapsed => "e", On::Clock => "c" }, look.offset);
+        div.chart data-r=(range) data-ax=(across) data-x=(look.by) {
             (PreEscaped(format!(r#"<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{}">{svg}</svg>"#, label.replace(['"', '<', '&'], " "))))
             @for (mark, words) in y_marks.iter().zip(labels(&y_marks)) {
                 span.yt style=(format!("top:{:.2}%", py(*mark))) { (words) }
             }
             @if strip { span.yt style="top:100%" { "≤ 0" } }
-            @for (mark, words) in x_marks.iter().zip(labels(&x_marks)) {
+            @if left > 0.0 { span.xt.first style="left:0" { "≤ 0" } }
+            @for (mark, words) in x_marks.iter().zip(&x_words) {
                 @let place = px(*mark);
-                span.xt.first[place < 0.5].last[place > 99.5] style=(format!("left:{place:.2}%")) { (words) }
+                // Beside the strip's own mark there is no room for another.
+                @if left == 0.0 || place > left + 6.0 {
+                    span.xt.first[place < 0.5].last[place > 99.5] style=(format!("left:{place:.2}%")) { (words) }
+                }
             }
             @for (line, x, y) in &ends {
                 @let (left, down) = (px(*x), py(*y));
@@ -621,18 +1240,39 @@ mod tests {
             thin: Vec::new(),
             range: Vec::new(),
             raw: Vec::new(),
+            own: None,
         }
     }
 
-    const LOG: Look = Look {
-        named: false,
-        log: true,
-        by: "",
+    fn kept<'a>(xs: &'a [f64], ys: &'a [f64]) -> Kept<'a> {
+        Kept {
+            xs,
+            ys,
+            lo: &[],
+            hi: &[],
+            counts: &[],
+        }
+    }
+
+    fn how(how: Smoother, strength: f64) -> Smooth {
+        Smooth { how, strength }
+    }
+
+    const NONE: Smooth = Smooth {
+        how: Smoother::None,
+        strength: 0.5,
     };
     const LINEAR: Look = Look {
         named: false,
         log: false,
+        logx: false,
+        on: On::Own,
+        offset: 0.0,
         by: "",
+    };
+    const LOG: Look = Look {
+        log: true,
+        ..LINEAR
     };
 
     #[test]
@@ -640,60 +1280,202 @@ mod tests {
         let xs: Vec<f64> = (0..1000).map(f64::from).collect();
         let mut ys = vec![1.0; 1000];
         ys[777] = 50.0;
-        let spots = shape(&xs, &ys, &[], &[], None, 100);
-        assert_eq!(spots.len(), 100);
+        let places = place(kept(&xs, &ys), NONE, None, false, 100);
+        assert_eq!(places.len(), 100);
         // Ten points to a place: the spike raises its mean a little and its highest fully.
-        assert_eq!(spots[77], (774.5, 5.9, 1.0, 50.0));
-        assert!(spots.iter().filter(|s| s.3 > 1.0).count() == 1);
-        // Few enough points: each as it is. A range kept by the store is used.
-        let whole = shape(
-            &[0.0, 1.0],
-            &[2.0, 3.0],
-            &[1.0, 3.0],
-            &[4.0, 3.0],
+        let p = places[77];
+        assert_eq!((p.x, p.y, p.lo, p.hi, p.w), (774.5, 5.9, 1.0, 50.0, 10.0));
+        assert!(places.iter().filter(|p| p.hi > 1.0).count() == 1);
+        // Few enough points: each as it is. A range and a count kept by the store are used.
+        let stored = Kept {
+            xs: &[0.0, 1.0],
+            ys: &[2.0, 3.0],
+            lo: &[1.0, 3.0],
+            hi: &[4.0, 3.0],
+            counts: &[8, 2],
+        };
+        let whole = place(stored, NONE, None, false, 100);
+        assert_eq!(
+            whole
+                .iter()
+                .map(|p| (p.x, p.y, p.lo, p.hi, p.w))
+                .collect::<Vec<_>>(),
+            [(0.0, 2.0, 1.0, 4.0, 8.0), (1.0, 3.0, 3.0, 3.0, 2.0)]
+        );
+        // Zoomed: only what lies inside, and then joined less.
+        let near = place(kept(&xs, &ys), NONE, Some((700.0, 799.0)), false, 100);
+        assert_eq!(near.len(), 100);
+        assert_eq!((near[77].x, near[77].y, near[77].hi), (777.0, 50.0, 50.0));
+        // Stretches that stand for more points weigh more where they are joined.
+        let heavy = Kept {
+            xs: &[0.0, 1.0, 10.0],
+            ys: &[0.0, 8.0, 5.0],
+            lo: &[],
+            hi: &[],
+            counts: &[1, 3, 1],
+        };
+        let joined = place(heavy, NONE, None, false, 2);
+        assert_eq!((joined[0].x, joined[0].y, joined[0].w), (0.75, 6.0, 4.0));
+    }
+
+    #[test]
+    fn on_a_log_axis_every_decade_gets_as_many_places() {
+        // 100,000 points: on a linear axis the first thousand share one place of a hundred.
+        let xs: Vec<f64> = (1..=100_000).map(f64::from).collect();
+        let ys = vec![1.0; xs.len()];
+        let linear = place(kept(&xs, &ys), NONE, None, false, 100);
+        assert_eq!(linear.iter().filter(|p| p.x <= 1000.0).count(), 1);
+        // On a log axis they take three of the five decades: about half the places, fewer
+        // than three fifths only because the first ten points cannot fill twenty.
+        let log = place(kept(&xs, &ys), NONE, None, true, 100);
+        let early = log.iter().filter(|p| p.x <= 1000.0).count();
+        assert!((45..=60).contains(&early), "{early}");
+        assert_eq!(log.iter().filter(|p| p.x > 10_000.0).count(), 20);
+        assert!(log.windows(2).all(|w| w[0].u < w[1].u && w[0].x < w[1].x));
+        // What is at or below zero lies at the start, and the rest shares what is left.
+        let with_zero = place(
+            kept(&[0.0, 1.0, 10.0, 100.0], &[5.0; 4]),
+            NONE,
             None,
+            true,
             100,
         );
-        assert_eq!(whole, [(0.0, 2.0, 1.0, 4.0), (1.0, 3.0, 3.0, 3.0)]);
-        // Zoomed: only what lies inside, and then joined less.
-        let near = shape(&xs, &ys, &[], &[], Some((700.0, 799.0)), 100);
-        assert_eq!(near.len(), 100);
-        assert_eq!(near[77], (777.0, 50.0, 50.0, 50.0));
+        let us: Vec<f64> = with_zero.iter().map(|p| p.u).collect();
+        assert_eq!(us, [0.0, 0.08, 0.54, 1.0]);
     }
 
     #[test]
     fn smoothing_follows_the_trend_and_leaves_flat_lines_alone() {
-        assert_eq!(smoothed(&[2.0; 40], 2), [2.0; 40]);
+        let xs: Vec<f64> = (0..400).map(f64::from).collect();
+        for kind in [
+            Smoother::Gaussian,
+            Smoother::Average,
+            Smoother::Ema,
+            Smoother::Twema,
+        ] {
+            let flat = place(kept(&xs, &[2.0; 400]), how(kind, 0.9), None, false, 600);
+            assert!(flat.iter().all(|p| (p.s - 2.0).abs() < 1e-9), "{kind:?}");
+        }
         // A sawtooth around a rising line.
         let ys: Vec<f64> = (0..400)
             .map(|i| f64::from(i) / 100.0 + if i % 2 == 0 { 1.0 } else { -1.0 })
             .collect();
-        let rough = |v: &[f64]| v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>();
-        let (some, more) = (smoothed(&ys, 1), smoothed(&ys, 2));
-        assert!(rough(&some) < rough(&ys) / 5.0 && rough(&more) < rough(&some));
-        // It runs through the middle of the noise, without trailing: half-way along the
-        // trend is at 2, and the ends stay near the trend's own ends.
-        assert!((more[200] - 2.0).abs() < 0.05, "{}", more[200]);
+        for kind in [Smoother::Gaussian, Smoother::Average] {
+            let smooth = place(kept(&xs, &ys), how(kind, 0.6), None, false, 600);
+            // Both ways: the middle sits on the trend, the teeth are gone, the line still rises.
+            assert!(
+                (smooth[200].s - 2.0).abs() < 0.05,
+                "{kind:?} {}",
+                smooth[200].s
+            );
+            assert!((smooth[201].s - smooth[200].s).abs() < 0.1);
+            assert!(smooth[390].s > smooth[10].s + 3.0);
+            // What was sent stays beside what is drawn.
+            assert_eq!(smooth[200].y, ys[200]);
+        }
+        // Stronger smooths more.
+        let rough = |strength: f64| {
+            let places = place(
+                kept(&xs, &ys),
+                how(Smoother::Gaussian, strength),
+                None,
+                false,
+                600,
+            );
+            places
+                .windows(2)
+                .map(|w| (w[1].s - w[0].s).abs())
+                .sum::<f64>()
+        };
+        assert!(rough(0.1) > rough(0.3) && rough(0.3) > rough(0.9));
+    }
+
+    #[test]
+    fn the_moving_averages_are_tensorboard_s_and_w_and_b_s() {
+        // TensorBoard: last = last * w + (1 - w) * y, over 1 - w^n.
+        let ys = [1.0, 3.0, 2.0];
+        let got = ema(&ys, &[1.0; 3], 0.5);
+        let by_hand = [
+            0.5 / 0.5,
+            (0.5 * 0.5 + 0.5 * 3.0) / 0.75,
+            ((0.5 * 0.5 + 0.5 * 3.0) * 0.5 + 0.5 * 2.0) / 0.875,
+        ];
         assert!(
-            more[0].abs() < 0.3 && (more[399] - 4.0).abs() < 0.3,
-            "{} {}",
-            more[0],
-            more[399]
+            got.iter().zip(by_hand).all(|(a, b)| (a - b).abs() < 1e-12),
+            "{got:?}"
         );
-        assert_eq!(smoothed(&ys, 0), ys);
+        // A stretch that stands for three points counts as three steps at its mean.
+        let stretch = ema(&[1.0, 3.0], &[1.0, 3.0], 0.5);
+        let steps = ema(&[1.0, 3.0, 3.0, 3.0], &[1.0; 4], 0.5);
+        assert!((stretch[1] - steps[3]).abs() < 1e-12);
+        // No strength: the line as sent.
+        assert_eq!(ema(&ys, &[1.0; 3], 0.0), ys);
+
+        // W&B: the weight is the root of the setting, raised to how far along the axis the
+        // point lies from the one before, in thousandths.
+        let us = [0.0, 0.001, 0.003];
+        let got = twema(&us, &ys, 0.25);
+        let (w1, w2) = (0.5f64.powf(1.0), 0.5f64.powf(2.0));
+        let by_hand = [
+            1.0,
+            (1.0 * w1 + 3.0) / (w1 + 1.0),
+            ((1.0 * w1 + 3.0) * w2 + 2.0) / ((w1 + 1.0) * w2 + 1.0),
+        ];
+        assert!(
+            got.iter().zip(by_hand).all(|(a, b)| (a - b).abs() < 1e-12),
+            "{got:?}"
+        );
+        // They only look back: what is drawn of the start does not change as a run goes on.
+        let xs: Vec<f64> = (0..200).map(f64::from).collect();
+        let ys: Vec<f64> = xs.iter().map(|x| (x / 7.0).sin()).collect();
+        let short = place(
+            kept(&xs[..100], &ys[..100]),
+            how(Smoother::Ema, 0.8),
+            None,
+            false,
+            600,
+        );
+        let long = place(kept(&xs, &ys), how(Smoother::Ema, 0.8), None, false, 600);
+        assert!(short.iter().zip(&long).all(|(a, b)| a.s == b.s));
+        // And what they say of a point does not depend on the zoom.
+        let zoomed = place(
+            kept(&xs, &ys),
+            how(Smoother::Ema, 0.8),
+            Some((150.0, 199.0)),
+            false,
+            600,
+        );
+        assert_eq!(zoomed[0].s, long[150].s);
+    }
+
+    fn places(spots: &[(f64, f64, f64, f64)]) -> Vec<Place> {
+        let n = spots.len().max(2) as f64 - 1.0;
+        spots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Place {
+                x: s.0,
+                y: s.1,
+                lo: s.2,
+                hi: s.3,
+                s: s.1,
+                u: i as f64 / n,
+                w: 1.0,
+            })
+            .collect()
     }
 
     #[test]
     fn a_line_of_joined_points_draws_its_band_and_a_smoothed_one_its_raw_twin() {
-        let spots = [
+        let spots = places(&[
             (0.0, 5.0, 0.0, 10.0),
             (1.0, 5.0, 5.0, 5.0),
             (2.0, 5.0, 4.0, 6.0),
-        ];
-        let plain = Line::of("a".into(), "c0", false, &spots, 0);
+        ]);
+        let plain = Line::of("a".into(), "c0", false, &spots, false);
         assert!(plain.raw.is_empty() && plain.range.len() == 3);
         // A flat line: the axis takes the whole band.
-        let ((x0, x1), (y0, y1)) = span(std::slice::from_ref(&plain));
+        let ((x0, x1), (y0, y1)) = span(std::slice::from_ref(&plain), false);
         assert_eq!((x0, x1, y0, y1), (0.0, 2.0, 0.0, 10.0));
         let drawn = lines(
             "k",
@@ -706,11 +1488,12 @@ mod tests {
         // The band runs along the highest values and back along the lowest.
         assert!(drawn.contains(r#"class="bd c0" data-band="a" data-cut="" d="M0.0 0.0 500.0 500.0 1000.0 400.0 1000.0 600.0 500.0 500.0 0.0 1000.0Z""#), "{drawn}");
         assert!(!drawn.contains("data-of"));
+        assert!(drawn.contains(r#"data-ax="lin 0 n 0""#));
 
         // A line that moves under a band, and one spike far above it among many places: the
         // axis holds the usual band and lets the spike run off the top, where its true range
         // goes along for the readout.
-        let spots: Vec<Spot> = (0..200)
+        let spots: Vec<(f64, f64, f64, f64)> = (0..200)
             .map(|i| {
                 let y = 2.0 + f64::from(i) / 100.0;
                 (
@@ -721,19 +1504,26 @@ mod tests {
                 )
             })
             .collect();
-        let spiky = Line::of("a".into(), "c0", false, &spots, 0);
-        let (xs, (y0, y1)) = span(std::slice::from_ref(&spiky));
+        let spots = places(&spots);
+        let spiky = Line::of("a".into(), "c0", false, &spots, false);
+        let (xs, (y0, y1)) = span(std::slice::from_ref(&spiky), false);
         assert!(
             (y0 - 1.52).abs() < 1e-9 && (y1 - 4.48).abs() < 1e-9,
             "{y0} {y1}"
         );
+        assert!(spikes(std::slice::from_ref(&spiky)) && !spikes(std::slice::from_ref(&plain)));
         let drawn = lines("k", std::slice::from_ref(&spiky), xs, (y0, y1), LINEAR).into_string();
         assert!(drawn.contains(r#"data-cut="120:2.7:90""#), "{drawn}");
-        let smooth = Line::of("a".into(), "c0", false, &spots, 1);
+        // Asked for everything: the axis reaches the spike, and nothing is cut.
+        let (_, (y0, y1)) = span(std::slice::from_ref(&spiky), true);
+        assert_eq!((y0, y1), (1.5, 90.0));
+        let drawn = lines("k", std::slice::from_ref(&spiky), xs, (y0, y1), LINEAR).into_string();
+        assert!(drawn.contains(r#"data-cut="""#));
+        let smooth = Line::of("a".into(), "c0", false, &spots, true);
         let drawn = lines(
             "k",
             &[smooth],
-            (x0, x1),
+            xs,
             (y0, y1),
             Look {
                 by: "examples",
@@ -750,59 +1540,125 @@ mod tests {
             "a".into(),
             "c0",
             false,
-            &[(0.0, 1.0, 1.0, 1.0), (1.0, 2.0, 2.0, 2.0)],
-            0,
+            &places(&[(0.0, 1.0, 1.0, 1.0), (1.0, 2.0, 2.0, 2.0)]),
+            false,
         );
         assert!(exact.range.is_empty());
     }
 
     #[test]
-    fn what_an_address_asks_of_the_charts_survives_the_round_trip() {
-        let part = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| p.1.to_string())
-        };
-        let look = View::read(&part(&[
-            ("log", "loss,a%2Cb"),
-            ("smooth", "2"),
-            ("x", "120,480.5"),
-            ("by", "examples"),
-        ]));
-        assert_eq!(look.logs, ["loss", "a,b"]);
-        assert_eq!(
-            (look.smooth, look.zoom.clone()),
-            (2, Some((120.0, 480.5, "examples".to_string())))
+    fn a_curve_in_another_unit_keeps_its_shape_against_an_axis_of_its_own() {
+        let loss = line(&[(0.0, 2.0), (1.0, 1.0), (2.0, 0.5)]);
+        let rate = line(&[(0.0, 0.001), (1.0, 0.003), (2.0, 0.002)]);
+        // Named units decide. Without them, values of a like size share an axis.
+        assert!(alike(&loss, Some("nats"), &rate, Some("nats")));
+        assert!(!alike(&loss, Some("nats"), &rate, None));
+        assert!(!alike(&loss, None, &rate, None));
+        assert!(alike(
+            &loss,
+            None,
+            &line(&[(0.0, 2.6), (2.0, 0.9)]),
+            Some("")
+        ));
+        let guest = Line {
+            name: "lr".into(),
+            class: "c1",
+            ..rate
+        }
+        .fitted();
+        assert_eq!(guest.own, Some((0.001, 0.003)));
+        let both = [loss, guest];
+        // The axis is the host's alone.
+        let (xs, ys) = span(&both, false);
+        assert_eq!(ys, (0.5, 2.0));
+        let drawn = lines("k", &both, xs, ys, LINEAR).into_string();
+        // The guest fills the plot's height a little inside its edges, says its own range
+        // for the readout, and has no dot at its end.
+        assert!(
+            drawn.contains(r#"class="ln c1 guest" data-n="lr" data-y="0.001 0.003" d="M0.0 960.0 500.0 40.0 1000.0 500.0""#),
+            "{drawn}"
         );
-        assert_eq!(
-            look.query(),
-            "log=loss%2Ca%252Cb&smooth=2&x=120%2C480.5&by=examples"
-        );
-        // The zoom holds for curves along the x-axis it was made on.
-        assert_eq!(look.range(Some("examples")), Some((120.0, 480.5)));
-        assert_eq!(look.range(Some("seconds")), None);
-        assert_eq!(look.range(None), None);
-        // Round the smoothing goes, and out the zoom.
-        assert_eq!(look.smoother().smooth, 0);
-        assert_eq!(View::default().smoother().smoother().smooth, 2);
-        assert_eq!(look.whole().query(), "log=loss%2Ca%252Cb&smooth=2");
-        // Nonsense asks for nothing.
-        let none = View::read(&part(&[("smooth", "9"), ("x", "5,1"), ("log", "")]));
-        assert_eq!(none, View::default());
-        assert_eq!(none.query(), "");
-        assert_eq!(
-            View::read(&part(&[("x", "0,9")])).range(None),
-            Some((0.0, 9.0))
-        );
+        assert_eq!(drawn.matches("class=\"end ").count(), 1);
+    }
+
+    fn part(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| p.1.to_string())
     }
 
     #[test]
-    fn the_log_part_of_an_address_names_curves_whatever_their_names() {
-        let none: Vec<String> = Vec::new();
-        assert_eq!(switched(&none, "loss").as_deref(), Some("loss"));
-        let both = logs(switched(&logs(Some("loss")), "a,b 100%").as_deref());
-        assert_eq!(both, ["loss", "a,b 100%"]);
-        assert_eq!(switched(&both, "loss").as_deref(), Some("a%2Cb 100%25"));
-        assert_eq!(switched(&logs(Some("loss")), "loss"), None);
-        assert!(logs(Some("")).is_empty() && logs(None).is_empty());
+    fn what_an_address_asks_of_the_charts_survives_the_round_trip() {
+        let look = View::read(&part(&[
+            ("log", "loss,a%2Cb"),
+            ("logx", "1"),
+            ("all", "loss"),
+            ("read", "lr"),
+            ("smooth", "twema"),
+            ("strength", "0.25"),
+            ("on", "time"),
+            ("x", "120,480.5"),
+            ("by", "~time"),
+        ]));
+        assert_eq!(look.logs, ["loss", "a,b"]);
+        assert!(look.log_x() && look.whole_y("loss") && !look.whole_y("lr"));
+        assert_eq!(look.smooth, how(Smoother::Twema, 0.25));
+        assert_eq!(
+            (look.on, look.zoom.clone()),
+            (On::Elapsed, Some((120.0, 480.5, "~time".into())))
+        );
+        assert_eq!(
+            look.query(),
+            "log=loss%2Ca%252Cb&logx=1&all=loss&read=lr&smooth=twema&strength=0.25&on=time&x=120%2C480.5&by=~time"
+        );
+        assert_eq!(
+            View::read(&|name| look
+                .parts()
+                .into_iter()
+                .find(|p| p.0 == name)
+                .and_then(|p| p.1)),
+            look
+        );
+        // The zoom holds for curves along the x-axis it was made on.
+        assert_eq!(look.range("~time", None), Some((120.0, 480.5)));
+        assert_eq!(look.range("examples", Some((0.0, 9.0))), None);
+        // Another x-axis: the zoom was picked on the old one, so it goes.
+        assert_eq!(look.along(On::Clock).zoom, None);
+        assert_eq!(
+            look.whole().query(),
+            "log=loss%2Ca%252Cb&logx=1&all=loss&read=lr&smooth=twema&strength=0.25&on=time"
+        );
+        // One curve of a chart is read at a time.
+        assert_eq!(look.reading("loss", &["loss", "lr", "val"]).read, ["loss"]);
+        assert_eq!(look.switched("loss").logs, ["a,b"]);
+        // The time of day has no log axis, whatever the address says.
+        assert!(!look.along(On::Clock).log_x() && !look.switched_x().logx);
+        // As 0.1 wrote smoothing.
+        assert_eq!(
+            View::read(&part(&[("smooth", "1")])).smooth,
+            how(Smoother::Gaussian, 0.35)
+        );
+        assert_eq!(
+            View::read(&part(&[("smooth", "2")])).smooth.how,
+            Smoother::Gaussian
+        );
+        // Nonsense asks for nothing.
+        let none = View::read(&part(&[
+            ("smooth", "9"),
+            ("x", "5,1"),
+            ("log", ""),
+            ("on", "moon"),
+            ("strength", "x"),
+        ]));
+        assert_eq!(none, View::default());
+        assert_eq!(none.query(), "");
+        // The newest part: the last fifth of whatever the axis holds, unless a zoom says more.
+        let latest = View::read(&part(&[("latest", "1")]));
+        assert_eq!(
+            latest.range("steps", Some((0.0, 1000.0))),
+            Some((800.0, 1000.0))
+        );
+        assert_eq!(latest.range("steps", None), None);
+        assert_eq!(latest.query(), "latest=1");
+        assert!(!latest.whole().latest);
     }
 
     #[test]
@@ -859,5 +1715,106 @@ mod tests {
         )
         .into_string();
         assert!(!flat.contains("log"));
+    }
+
+    #[test]
+    fn a_log_axis_across_ends_where_the_values_do_with_a_strip_for_zero() {
+        let across = Look {
+            logx: true,
+            ..LINEAR
+        };
+        let drawn = lines(
+            "loss",
+            &[line(&[(1.0, 3.0), (10.0, 2.0), (100.0, 1.0)])],
+            (1.0, 100.0),
+            (1.0, 3.0),
+            across,
+        )
+        .into_string();
+        // 1, 10 and 100 sit at the left, the middle and the right; the ends are powers of ten.
+        assert!(
+            drawn.contains(r#"d="M0.0 0.0 500.0 500.0 1000.0 1000.0""#),
+            "{drawn}"
+        );
+        assert!(drawn.contains(r#"data-r="0 2 1 3""#) && drawn.contains(r#"data-ax="log 0 n 0""#));
+        // A point at zero: a strip on the left holds it, and the rest keeps its spacing.
+        let drawn = lines(
+            "loss",
+            &[line(&[(0.0, 3.0), (1.0, 3.0), (10.0, 2.0), (100.0, 1.0)])],
+            (0.0, 100.0),
+            (1.0, 3.0),
+            across,
+        )
+        .into_string();
+        assert!(
+            drawn.contains(r#"d="M0.0 0.0 80.0 0.0 540.0 500.0 1000.0 1000.0""#),
+            "{drawn}"
+        );
+        assert!(drawn.contains(r#"data-ax="log 80 n 0""#) && drawn.contains("≤ 0"));
+        // Zoomed inside a decade: the axis is the stretch asked for, no wider.
+        let drawn = lines(
+            "loss",
+            &[line(&[(200.0, 3.0), (400.0, 1.0)])],
+            (200.0, 400.0),
+            (1.0, 3.0),
+            across,
+        )
+        .into_string();
+        assert!(drawn.contains(r#"d="M0.0 0.0 1000.0 1000.0""#), "{drawn}");
+        // The time of day has no log axis.
+        let clock = Look {
+            on: On::Clock,
+            ..across
+        };
+        let drawn = lines(
+            "loss",
+            &[line(&[(1.0, 3.0), (100.0, 1.0)])],
+            (1.0, 100.0),
+            (1.0, 3.0),
+            clock,
+        )
+        .into_string();
+        assert!(drawn.contains(r#"data-ax="lin 0 c 0""#));
+    }
+
+    #[test]
+    fn a_time_axis_is_marked_in_lengths_of_time_or_times_of_day() {
+        let since = Look {
+            on: On::Elapsed,
+            by: "~time",
+            ..LINEAR
+        };
+        let drawn = lines(
+            "loss",
+            &[line(&[(0.0, 3.0), (2700.0, 1.0)])],
+            (0.0, 2700.0),
+            (1.0, 3.0),
+            since,
+        )
+        .into_string();
+        for words in ["10 min", "20 min", "30 min", "40 min"] {
+            assert!(drawn.contains(&format!(">{words}<")), "{words} {drawn}");
+        }
+        assert!(drawn.contains(r#"data-ax="lin 0 e 0""#) && drawn.contains(r#"data-x="~time""#));
+        // From 22:46 to 23:29 in a zone an hour ahead of UTC.
+        let start = 1_796_852_760.0;
+        let clock = Look {
+            on: On::Clock,
+            offset: 3600.0,
+            by: "~clock",
+            ..LINEAR
+        };
+        let drawn = lines(
+            "loss",
+            &[line(&[(start, 3.0), (start + 2580.0, 1.0)])],
+            (start, start + 2580.0),
+            (1.0, 3.0),
+            clock,
+        )
+        .into_string();
+        for words in ["22:50", "23:00", "23:10", "23:20"] {
+            assert!(drawn.contains(&format!(">{words}<")), "{words} {drawn}");
+        }
+        assert!(drawn.contains(r#"data-ax="lin 0 c 3600""#));
     }
 }

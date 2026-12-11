@@ -342,7 +342,7 @@ async fn edit_trash(State(app): Shared, Path((kind, rest)): Path<(String, String
         let back = match &item {
             trash::Item::Project(_) => "/".to_string(),
             trash::Item::Experiment(project, _) => format!("/p/{project}"),
-            trash::Item::Run(id) => match read::run_json(&app.db, id, false).await? {
+            trash::Item::Run(id) => match read::run_json(&app.db, id).await? {
                 Some(run) => format!(
                     "/p/{}/{}",
                     run["project"].as_str().unwrap_or_default(),
@@ -546,11 +546,20 @@ async fn run(
     };
     let with_points = !json || asked("points") == Some("1");
     let found = async {
-        let Some(mut found) = read::run_json(&app.db, id, with_points).await? else {
+        let Some(mut found) = read::run_json(&app.db, id).await? else {
             return Ok(missing());
         };
         let held = files_of(&app, "r", &[id]).await?;
         found["files"] = json!(held);
+        let points = if with_points {
+            read::points(&app.db, id).await?
+        } else {
+            read::Points::default()
+        };
+        if json && with_points {
+            let headers = [(header::CONTENT_TYPE, "application/json")];
+            return Ok((headers, read::whole(&found, &points)?).into_response());
+        }
         if json {
             return Ok(Json(found).into_response());
         }
@@ -565,7 +574,7 @@ async fn run(
             store: app.store.is_some(),
         };
         let look = chart::View::read(&|part| asked(part).map(str::to_string));
-        Ok(view::page(&frame, view::run(&found, &around, &files, &look)).into_response())
+        Ok(view::page(&frame, view::run(&found, &points, &around, &files, &look)).into_response())
     };
     shown(found.await)
 }
@@ -608,9 +617,15 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
     }
     let (mut runs, mut absent) = (Vec::new(), Vec::new());
     for id in &ids {
-        match read::run_json(&app.db, id, true).await? {
-            Some(json) => runs.push(compare::Run {
-                json,
+        match read::run_json(&app.db, id).await? {
+            Some(run) => runs.push(compare::Run {
+                // The rows need no points; the chart does.
+                points: if json {
+                    read::Points::default()
+                } else {
+                    read::points(&app.db, id).await?
+                },
+                json: run,
                 files: files_of(app, "r", &[id]).await?,
             }),
             None => absent.push(id.clone()),
@@ -631,7 +646,12 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
             .find(|(name, _)| name == part)
             .map(|(_, value)| value.clone())
     });
-    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve, &look)).into_response())
+    let offset = model::offset(&app.db, &app.zone).await?;
+    Ok(view::page(
+        &frame,
+        compare::view(&runs, &rows, &absent, curve, &look, offset),
+    )
+    .into_response())
 }
 
 // ---- the editor: one form for the words of a project, an experiment or a run
@@ -827,7 +847,7 @@ async fn run_editor(
     form: Option<&HashMap<String, String>>,
     refused: Option<String>,
 ) -> Result<Response, Error> {
-    let Some(found) = read::run_json(&app.db, id, false).await? else {
+    let Some(found) = read::run_json(&app.db, id).await? else {
         return Ok(missing());
     };
     let (label, path) = run_path(&found, id);

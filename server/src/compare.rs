@@ -31,6 +31,7 @@ pub fn ids(pairs: &[(String, String)]) -> Vec<String> {
 /// One run of the comparison: what the run screen knows, with its points and its files.
 pub struct Run {
     pub json: Value,
+    pub points: crate::read::Points,
     pub files: Vec<FileRow>,
 }
 
@@ -187,25 +188,23 @@ fn address(ids: &[&str], curve: Option<&str>, look: &chart::View) -> String {
     address
 }
 
-/// One run's curve as it is drawn: what was kept of it inside the zoom.
-fn drawn(run: &Run, key: &str, zoom: Option<(f64, f64)>) -> Vec<chart::Spot> {
-    let curve = &run.json["curves"][key];
-    let floats = |field: &str| -> Vec<f64> {
-        curve[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|v| v.as_f64().unwrap_or(f64::NAN))
-            .collect()
+/// One run's curve along the x the screen runs on: its own, the time since the run started,
+/// or the time of day. None when the run has no such curve, or sent it without times.
+fn across<'a>(
+    run: &'a Run,
+    key: &str,
+    on: chart::On,
+) -> Option<(&'a crate::read::Curve, std::borrow::Cow<'a, [f64]>)> {
+    use std::borrow::Cow;
+    let curve = run.points.curves.get(key)?;
+    let started = run.json["started"].as_f64().unwrap_or(0.0);
+    let xs = match on {
+        chart::On::Own => Cow::Borrowed(curve.xs.as_slice()),
+        _ if curve.ts.is_empty() => return None,
+        chart::On::Elapsed => Cow::Borrowed(curve.ts.as_slice()),
+        chart::On::Clock => Cow::Owned(curve.ts.iter().map(|t| started + t).collect()),
     };
-    chart::shape(
-        &floats("xs"),
-        &floats("ys"),
-        &floats("lo"),
-        &floats("hi"),
-        zoom,
-        chart::DRAWN,
-    )
+    Some((curve, xs))
 }
 
 /// The screen when the address names no run, or too many.
@@ -214,16 +213,16 @@ pub fn refused(words: &str) -> Markup {
 }
 
 /// `look`: what the address asks of the chart.
+/// `offset`: how many seconds the reader's clock is ahead of UTC.
 pub fn view(
     runs: &[Run],
     rows: &Rows,
     missing: &[String],
     curve: Option<&str>,
     look: &chart::View,
+    offset: f64,
 ) -> Markup {
     let ids: Vec<&str> = runs.iter().map(Run::id).collect();
-    // The x-axis of a curve is not known here, so a zoom holds for the curve it was made on.
-    let zoom = look.zoom.as_ref().map(|z| (z.0, z.1));
     let one_place = runs.iter().all(|run| run.place() == runs[0].place());
     let curve = curve
         .filter(|c| rows.curves.iter().any(|k| k == c))
@@ -279,37 +278,48 @@ pub fn view(
                 }
             } } }
             @if let Some(key) = curve {
-                @let lines: Vec<Line> = runs.iter().enumerate().filter_map(|(at, run)| {
-                    let spots = drawn(run, key, zoom);
-                    let (class, dashed) = chart::class(Some(at));
-                    (!spots.is_empty()).then(|| Line::of(run.label(), class, dashed, &spots, look.smooth))
+                @let timed = runs.iter().any(|run| run.points.curves.get(key).is_some_and(|c| !c.ts.is_empty()));
+                @let on = if timed { look.on } else { chart::On::Own };
+                // The x-axis of a curve has no name here: a zoom holds for the curve it was made on.
+                @let by = on.by(None);
+                @let drawn: Vec<(usize, &Run, &crate::read::Curve, std::borrow::Cow<[f64]>)> = runs.iter().enumerate()
+                    .filter_map(|(at, run)| across(run, key, on).map(|(curve, xs)| (at, run, curve, xs))).collect();
+                @let extent = drawn.iter().flat_map(|d| d.3.iter().copied()).filter(|x| x.is_finite())
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| (a.0.min(x), a.1.max(x)));
+                @let range = look.zoom.as_ref().map(|z| (z.0, z.1)).or_else(|| look.range(by, extent.0.is_finite().then_some(extent)));
+                @let logx = look.log_x();
+                @let lines: Vec<Line> = drawn.iter().filter_map(|(at, run, curve, xs)| {
+                    let kept = chart::Kept { xs, ys: &curve.ys, lo: &curve.lo, hi: &curve.hi, counts: &curve.counts };
+                    let places = chart::place(kept, look.smooth, range, logx, chart::DRAWN);
+                    let (class, dashed) = chart::class(Some(*at));
+                    (!places.is_empty()).then(|| Line::of(run.label(), class, dashed, &places, look.smooth.on()))
                 }).collect();
-                @let (xs, ys) = chart::span(&lines);
-                @let log = look.log(key);
+                @let (xs, ys) = chart::span(&lines, look.whole_y(key));
+                @let here = |look: &chart::View| address(&ids, Some(key), look);
                 section.panel {
-                    header {
+                    header.wide {
                         h2 { (key) }
-                        span {
-                            (chart::scale_link(&address(&ids, Some(key), &look.switched(key)), log))
-                            " · " (chart::smooth_link(&address(&ids, Some(key), &look.smoother()), look.smooth))
-                            @if zoom.is_some() { " · " (chart::whole_link(&address(&ids, Some(key), &look.whole()))) }
-                            span.hint { " · one line per run" }
-                        }
+                        (chart::strip(look, "/compare", &[("runs", ids.join(",")), ("curve", key.to_string())], &here, chart::Strip {
+                            ons: if timed { &chart::On::ALL } else { &[] },
+                            own: "steps",
+                            live: runs.iter().any(|run| run.json["status"] == "running"),
+                            chart: Some(chart::switches(look, key, chart::spikes(&lines), &here)),
+                            hint: false,
+                        }))
                     }
                     @if rows.curves.len() > LINKS {
-                        form.choose method="get" action="/compare" {
-                            input type="hidden" name="runs" value=(ids.join(","));
-                            @for (name, value) in look.whole().parts() { @if let Some(value) = value { input type="hidden" name=(name) value=(value); } }
-                            select name="curve" aria-label="Curve" onchange="this.form.submit()" {
-                                @for k in &rows.curves { option value=(k) selected[k == key] { (k) } }
-                            }
-                            noscript { button.link { "Show" } }
-                        }
+                        @let items: Vec<(String, String, bool)> = rows.curves.iter().map(|k| (k.to_string(), address(&ids, Some(k), &look.whole()), k == key)).collect();
+                        div.more.flat { span { "curve" } (chart::menu("Curve", true, &items)) }
                     } @else if rows.curves.len() > 1 {
                         div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k), &look.whole())) { (k) } } }
                     }
-                    @if lines.is_empty() { p.small { "Nothing in this stretch." } } @else { (chart::lines(key, &lines, zoom.unwrap_or(xs), ys, chart::Look { named: false, log, by: "" })) }
-                    div.legend { @for (at, run) in runs.iter().enumerate() { @if run.json["curves"][key].is_object() { span { (swatch(Some(at))) (run.label()) } } } }
+                    @if lines.is_empty() { p.small { "Nothing in this stretch." } } @else {
+                        (chart::lines(key, &lines, range.unwrap_or(xs), ys, chart::Look { named: false, log: look.log(key), logx, on, offset, by }))
+                    }
+                    div.foot {
+                        div.legend { @for (at, run) in runs.iter().enumerate() { @if run.json["curves"][key].is_object() { span { (swatch(Some(at))) (run.label()) } } } }
+                        span.by { @match on { chart::On::Own => {}, chart::On::Elapsed => { "time since each start" }, chart::On::Clock => { "time of day" } } }
+                    }
                 }
             }
             @if !rows.pictures.is_empty() {
@@ -340,7 +350,19 @@ mod tests {
     fn run(id: &str, config: Value, numbers: Value, pictures: &[&str]) -> Run {
         Run {
             json: json!({"id": id, "project": "p", "experiment": "e", "variant": id, "commit": "abcdef0123", "dirty": id == "b",
-                "config": config, "numbers": numbers, "curves": {"loss": {"last": 0.5, "xs": [0.0, 1.0], "ys": [1.0, 0.5]}}}),
+                "config": config, "numbers": numbers, "curves": {"loss": {"last": 0.5}}}),
+            points: crate::read::Points {
+                curves: [(
+                    "loss".to_string(),
+                    crate::read::Curve {
+                        xs: vec![0.0, 1.0],
+                        ys: vec![1.0, 0.5],
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
             files: pictures
                 .iter()
                 .map(|path| FileRow {
@@ -413,6 +435,7 @@ mod tests {
             &["zz".to_string()],
             None,
             &chart::View::default(),
+            0.0,
         )
         .into_string();
         assert!(html.contains("Not found: zz.") && html.contains("/compare?runs=b&amp;curve=loss"));

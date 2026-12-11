@@ -117,7 +117,7 @@ async fn what_a_person_writes_wins_over_what_a_run_sent() {
     );
     assert_eq!(e.page.as_deref(), Some("# Page\n\nText"));
     assert_eq!(
-        read::run_json(&db, &id, false).await.unwrap().unwrap()["note"],
+        read::run_json(&db, &id).await.unwrap().unwrap()["note"],
         "by hand"
     );
 

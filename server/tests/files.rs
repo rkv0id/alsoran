@@ -153,14 +153,14 @@ async fn a_file_is_stored_read_back_replaced_and_listed() {
     // A file is a sign of life: the run that was silent is running again.
     a_moment().await;
     assert_eq!(
-        read::run_json(&db, &run, false).await.unwrap().unwrap()["status"],
+        read::run_json(&db, &run).await.unwrap().unwrap()["status"],
         "silent"
     );
     put(&db, &store, &owner, "late.txt", b"x", true)
         .await
         .unwrap();
     assert_eq!(
-        read::run_json(&db, &run, false).await.unwrap().unwrap()["status"],
+        read::run_json(&db, &run).await.unwrap().unwrap()["status"],
         "running"
     );
     let files = view::Files {
