@@ -109,6 +109,18 @@ impl PyRun {
         quiet(|| self.run.as_ref().map(|run| run.metric(key, &how)));
     }
 
+    /// Copies a file aside and sends it with the run, in the background.
+    #[pyo3(signature = (path, name=None))]
+    fn file(&self, py: Python<'_>, path: PathBuf, name: Option<String>) {
+        py.detach(|| {
+            quiet(|| {
+                self.run
+                    .as_ref()
+                    .map(|run| run.file(&path, name.as_deref()))
+            })
+        });
+    }
+
     /// Ends the run: finished without a reason, failed with one. Sends for at most 5 s.
     #[pyo3(signature = (reason=None))]
     fn end(&self, py: Python<'_>, reason: Option<String>) {

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -151,5 +152,21 @@ def test_commit_and_dirty_are_recorded(tmp_path):
     assert got["host"] and "-c" in got["command"]
 
     (repo / "train.py").write_text("x = 2\n")
-    _, run_id, _ = script(spool, "", cwd=repo)
-    assert read(run_id)["dirty"] is True
+    (repo / "fig.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    _, run_id, _ = script(spool, "run.file('fig.svg'); run.file('fig.svg', name='figures/again.svg')", cwd=repo)
+    got = read(run_id)
+    assert got["dirty"] is True
+    if got["files"] or files_on():
+        # A dirty tree sends what differs from the commit, beside the files the run names.
+        assert [f["path"] for f in got["files"]] == ["diff.patch", "fig.svg", "figures/again.svg"]
+        with urllib.request.urlopen(f"{URL}/files/r/{run_id}/diff.patch") as answer:
+            assert b"+x = 2" in answer.read()
+
+
+def files_on():
+    """True when the tracker under test has a file store."""
+    try:
+        urllib.request.urlopen(f"{URL}/files/r/nobody/x")
+    except urllib.error.HTTPError as error:
+        return error.code != 503
+    return True

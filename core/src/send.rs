@@ -2,15 +2,56 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The most one request carries. The tracker takes 1 MB.
 const BATCH: u64 = 512 * 1024;
 
+/// What became of a file sent to the tracker.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Put {
+    Taken,
+    /// The tracker will never take it (too big, too many, no file store): stop trying.
+    Refused,
+    /// The tracker did not answer: try again later.
+    Away,
+}
+
+/// Where a run's files wait: a folder beside its line file.
+pub(crate) fn files_dir(lines: &Path) -> PathBuf {
+    lines.with_extension("files")
+}
+
+/// A file's name as one safe folder entry: everything but letters, digits, dot, dash and
+/// underscore is percent-encoded, slashes included.
+pub(crate) fn spool_name(name: &str) -> String {
+    let mut out = String::new();
+    for byte in name.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The files waiting in a folder, oldest name first.
+pub(crate) fn waiting(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
+}
+
 pub(crate) struct Sender {
     agent: ureq::Agent,
     url: String,
+    base: String,
     id: String,
     file: File,
     /// Where the first line the tracker has not confirmed starts in the file.
@@ -29,6 +70,7 @@ impl Sender {
         Ok(Self {
             agent,
             url: format!("{}/api/lines", base.trim_end_matches('/')),
+            base: base.trim_end_matches('/').to_string(),
             id: id.to_string(),
             file: File::open(path)?,
             off: 0,
@@ -66,6 +108,37 @@ impl Sender {
             _ => self.seek_line(next).map_err(drop)?, // the tracker is somewhere else
         }
         Ok(true)
+    }
+
+    /// Sends one waiting file to the run's own address.
+    pub fn put_file(&self, spooled: &Path, wait: Duration) -> Put {
+        let Some(name) = spooled.file_name().and_then(|name| name.to_str()) else {
+            return Put::Refused;
+        };
+        let Ok(file) = File::open(spooled) else {
+            return Put::Refused;
+        };
+        let length = file.metadata().map_or(0, |meta| meta.len());
+        // The spooled name is already percent-encoded; only its slashes go back to being slashes.
+        let url = format!(
+            "{}/files/r/{}/{}",
+            self.base,
+            self.id,
+            name.replace("%2F", "/")
+        );
+        let answer = self
+            .agent
+            .put(&url)
+            .header("content-length", length.to_string())
+            .config()
+            .timeout_global(Some(wait.max(Duration::from_millis(50))))
+            .build()
+            .send(file);
+        match answer.map(|answer| answer.status().as_u16()) {
+            Ok(200) => Put::Taken,
+            Ok(400..=499 | 503) => Put::Refused,
+            _ => Put::Away,
+        }
     }
 
     /// Asks the tracker which line it expects, without sending any, and goes there.
@@ -159,6 +232,7 @@ pub fn replay(url: &str, dir: &Path) -> Replayed {
         let total = count_lines(&file);
         let taken = reachable && send_all(url, id, &path, total, &mut done).is_ok();
         if taken {
+            let _ = std::fs::remove_dir(files_dir(&path));
             let _ = std::fs::remove_file(&path);
             done.files += 1;
         } else {
@@ -179,6 +253,13 @@ fn send_all(url: &str, id: &str, path: &Path, total: i64, done: &mut Replayed) -
         done.lines += (sender.acked - before).max(0);
         if moved != Ok(true) {
             return Err(());
+        }
+    }
+    // Then the files the run meant to send. One the tracker refuses is given up.
+    for spooled in waiting(&files_dir(path)) {
+        match sender.put_file(&spooled, Duration::from_secs(120)) {
+            Put::Away => return Err(()),
+            _ => drop(std::fs::remove_file(&spooled)),
         }
     }
     Ok(())

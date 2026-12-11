@@ -117,6 +117,17 @@ class Run:
         except Exception:
             pass
 
+    def file(self, path, name=None):
+        """Sends a file with the run: a figure, a table, a log. At most 20 MB.
+
+        The file is copied aside at once and sent in the background, so it may change or go
+        afterwards. `name` is what the tracker calls it; the file's own name unless given.
+        """
+        try:
+            self._core.file(os.fspath(path), _text(name))
+        except Exception:
+            pass
+
     def finish(self):
         """Ends the run as finished. Sends for at most five seconds."""
         self._end(None)

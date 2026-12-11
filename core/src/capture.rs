@@ -60,6 +60,41 @@ pub fn facts(extra: Option<Value>) -> Facts {
     }
 }
 
+/// Writes what differs from the commit into a file. False if there is nothing, or too much.
+pub fn diff(into: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::File::create(into) else {
+        return false;
+    };
+    let child = Command::new("git")
+        .args(["diff", "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(file)
+        .stderr(Stdio::null())
+        .spawn();
+    let done = child.is_ok_and(|mut child| {
+        let deadline = Instant::now() + 2 * WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    });
+    let size = std::fs::metadata(into).map_or(0, |meta| meta.len());
+    let keep = done && size > 0 && size <= 20 * 1024 * 1024;
+    if !keep {
+        let _ = std::fs::remove_file(into);
+    }
+    keep
+}
+
 fn cpu() -> Option<String> {
     let linux = std::fs::read_to_string("/proc/cpuinfo")
         .ok()

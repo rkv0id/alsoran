@@ -17,11 +17,12 @@ mod send;
 pub use send::{replay, Replayed};
 pub use serde_json::Value;
 
-use send::Sender;
+use send::{files_dir, spool_name, waiting, Put, Sender};
 use serde_json::{json, Map};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,6 +50,7 @@ const COMMAND: usize = 2000;
 const KEY: usize = 100;
 const CONFIG_BYTES: usize = 64 * 1024;
 const REPEAT_BYTES: usize = 1024;
+const FILE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// How a run starts. Only project and experiment are needed.
 #[derive(Debug, Clone, Default)]
@@ -125,6 +127,9 @@ struct Shared {
     pid: u32,
     state: Mutex<State>,
     wake: Condvar,
+    /// Where this run's files wait to be sent, and how many wait.
+    spool: PathBuf,
+    queued: AtomicUsize,
 }
 
 impl Shared {
@@ -184,6 +189,8 @@ impl Run {
                 sent: 0,
             }),
             wake: Condvar::new(),
+            spool: files_dir(&path),
+            queued: AtomicUsize::new(0),
         });
         let run = Self {
             shared: shared.clone(),
@@ -192,8 +199,16 @@ impl Run {
         if shared.state().file.is_none() {
             return run;
         }
-        run.line("start", |line| start_fields(line, &options));
+        let facts = capture::facts(options.env.clone());
+        run.line("start", |line| start_fields(line, &options, &facts));
         flush(&mut shared.state());
+        // A dirty tree: what differs from the commit goes along as a file.
+        if facts.dirty == Some(true)
+            && std::fs::create_dir_all(&shared.spool).is_ok()
+            && capture::diff(&shared.spool.join("diff.patch"))
+        {
+            shared.queued.fetch_add(1, Ordering::Relaxed);
+        }
 
         let beats = options.beats.unwrap_or(true) && url.is_some();
         let worker = std::thread::Builder::new()
@@ -260,6 +275,40 @@ impl Run {
                 field(line, "read_at", &json!(at));
             }
         });
+    }
+
+    /// Sends a file with the run: a figure, a table, a log. It is copied aside at once, so the
+    /// original may change or go; the copy is sent in the background. `name` is what the
+    /// tracker calls it, the file's own name unless given. At most 20 MB.
+    pub fn file(&self, path: &Path, name: Option<&str>) {
+        if std::process::id() != self.shared.pid {
+            return;
+        }
+        let recording = {
+            let state = self.shared.state();
+            !state.ended && state.file.is_some()
+        };
+        let name = name.map(str::to_string).or_else(|| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+        });
+        let (true, Some(name)) = (recording, name) else {
+            return;
+        };
+        let size = std::fs::metadata(path).map_or(u64::MAX, |meta| meta.len());
+        if size > FILE_BYTES {
+            eprintln!(
+                "alsoran: {} is not sent: missing, or over 20 MB",
+                path.display()
+            );
+            return;
+        }
+        let copied = std::fs::create_dir_all(&self.shared.spool)
+            .and_then(|()| std::fs::copy(path, self.shared.spool.join(spool_name(&name))));
+        if copied.is_ok() {
+            self.shared.queued.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Ends the run as finished, and sends for at most five seconds.
@@ -414,15 +463,43 @@ fn work(shared: &Shared, url: Option<&str>, dir: &Path, path: &Path, beats: bool
                 shared.state().sent = sender.acked;
             }
         }
+        // Files go once the tracker knows the run, one per turn, between batches of lines.
+        let queued = shared.queued.load(Ordering::Relaxed);
+        if let (Some(sender), true) = (&sender, queued > 0 && !more) {
+            let due = stop.is_some() || Instant::now() >= next_try || failures == 0;
+            if due && sender.acked > 0 {
+                let wait = match deadline {
+                    Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+                    None => Duration::from_secs(120),
+                };
+                match waiting(&shared.spool).first() {
+                    Some(spooled) => match sender.put_file(spooled, wait) {
+                        Put::Away => {
+                            failures = (failures + 1).min(5);
+                            next_try = Instant::now()
+                                + Duration::from_secs(1 << failures).min(Duration::from_secs(30));
+                        }
+                        _ => {
+                            let _ = std::fs::remove_file(spooled);
+                            shared.queued.fetch_sub(1, Ordering::Relaxed);
+                            more = shared.queued.load(Ordering::Relaxed) > 0;
+                        }
+                    },
+                    None => shared.queued.store(0, Ordering::Relaxed),
+                }
+            }
+        }
         let all_sent = sender
             .as_ref()
-            .is_some_and(|sender| sender.acked >= written);
+            .is_some_and(|sender| sender.acked >= written)
+            && shared.queued.load(Ordering::Relaxed) == 0;
         if let Some(deadline) = deadline {
             // Too little time left for another try counts as none.
             if all_sent || sender.is_none() || Instant::now() + SLICE >= deadline {
                 let mut state = shared.state();
                 state.file = None; // lets go of the file, so a later replay may take it
                 if all_sent {
+                    let _ = std::fs::remove_dir(&shared.spool);
                     let _ = std::fs::remove_file(path);
                 }
                 return;
@@ -440,8 +517,7 @@ fn work(shared: &Shared, url: Option<&str>, dir: &Path, path: &Path, beats: bool
     }
 }
 
-fn start_fields(line: &mut Vec<u8>, options: &Options) {
-    let facts = capture::facts(options.env.clone());
+fn start_fields(line: &mut Vec<u8>, options: &Options, facts: &capture::Facts) {
     text(line, "project", &options.project, NAME);
     text(line, "experiment", &options.experiment, NAME);
     if let Some(variant) = &options.variant {

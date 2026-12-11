@@ -252,3 +252,82 @@ fn a_log_call_is_cheap() {
     eprintln!("a log call: {each} ns");
     assert!(each < 5_000, "{each} ns");
 }
+
+/// True when the tracker under test has a file store. Without one, file tests skip.
+fn files_on(url: &str) -> bool {
+    let answer = ureq::get(format!("{url}/files/r/nobody/x"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .unwrap();
+    if answer.status().as_u16() == 503 {
+        eprintln!("skipped: the tracker has no file store");
+    }
+    answer.status().as_u16() != 503
+}
+
+fn fetch(url: &str, id: &str, name: &str) -> Option<Vec<u8>> {
+    let mut answer = ureq::get(format!("{url}/files/r/{id}/{name}"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .unwrap();
+    (answer.status().as_u16() == 200).then(|| answer.body_mut().read_to_vec().unwrap())
+}
+
+#[test]
+fn a_file_goes_with_its_run_and_the_original_may_go() {
+    let Some(url) = tracker().filter(|url| files_on(url)) else {
+        return;
+    };
+    let dir = dir("file");
+    let figure = dir.join("by task.svg");
+    std::fs::write(&figure, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    let big = dir.join("big.bin");
+    std::fs::write(&big, vec![0u8; 21 * 1024 * 1024]).unwrap();
+    let spool = dir.join("spool");
+
+    let run = Run::start(options("file", Some(&url), &spool));
+    run.file(&figure, None);
+    run.file(&figure, Some("figures/renamed.svg"));
+    run.file(&big, None); // over 20 MB: not sent, and the run goes on
+    run.file(&dir.join("not there.txt"), None);
+    std::fs::remove_file(&figure).unwrap();
+    run.point("loss", 1.0, 0.5);
+    run.finish();
+
+    assert_eq!(
+        fetch(&url, run.id(), "by%20task.svg").unwrap(),
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+    );
+    assert!(fetch(&url, run.id(), "figures/renamed.svg").is_some());
+    assert!(fetch(&url, run.id(), "big.bin").is_none());
+    let got = read(&url, run.id()).unwrap();
+    assert_eq!(got["files"].as_array().unwrap().len(), 2);
+    assert_eq!(got["files"][0]["by_run"], true);
+    assert_eq!(files(&spool), 0);
+}
+
+#[test]
+fn files_wait_with_the_lines_and_a_replay_sends_both() {
+    let Some(url) = tracker().filter(|url| files_on(url)) else {
+        return;
+    };
+    let dir = dir("file-away");
+    let note = dir.join("note.txt");
+    std::fs::write(&note, "kept").unwrap();
+    let spool = dir.join("spool");
+
+    let run = Run::start(options("file-away", Some(NOWHERE), &spool));
+    run.file(&note, None);
+    run.finish();
+    assert_eq!(files(&spool), 2); // the lines and the folder of files
+    assert!(read(&url, run.id()).is_none());
+
+    let done = replay(&url, &spool);
+    assert_eq!((done.files, done.left), (1, 0));
+    assert_eq!(fetch(&url, run.id(), "note.txt").unwrap(), b"kept");
+    assert_eq!(files(&spool), 0);
+}
