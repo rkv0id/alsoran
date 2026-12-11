@@ -96,6 +96,15 @@ curl -X PATCH http://127.0.0.1:8080/api/p/brain/lookahead-sweep -H 'Content-Type
   -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead"}'
 ```
 
+## Charts
+
+Each chart can switch to a log axis, be smoothed, and be zoomed by dragging across it. The
+choices live in the address, so a link shows the same view. A curve of up to 5,000 points is
+kept whole. A longer one is kept as stretches, each with its mean, its lowest and its highest
+value, and drawn as a line inside a band: a spike never disappears, however long the run. In
+the JSON such a curve says how many points a stretch stands for (`every`) and carries `lo` and
+`hi` beside `xs` and `ys`.
+
 ## As an app
 
 Served over HTTPS, alsoran can be installed: "Add to Dock" in Safari on a Mac, "Add to Home
