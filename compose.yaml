@@ -1,0 +1,30 @@
+# alsoran with a Postgres of its own, to try it:
+#   docker compose up -d        then http://localhost:8080
+#   python3 demo/seed.py        fills it with made-up experiments
+# It listens on this machine only: alsoran has no accounts, the private network is the door.
+# Files are off here; they need an S3 store (the README's Files section).
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: alsoran
+      POSTGRES_PASSWORD: alsoran
+      POSTGRES_DB: alsoran
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alsoran"]
+      interval: 2s
+      retries: 30
+  alsoran:
+    image: ghcr.io/rkv0id/alsoran:0.1.1
+    platform: linux/amd64 # the only build so far; Apple silicon runs it emulated
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ALSORAN_DATABASE_URL: postgres://alsoran:alsoran@db:5432/alsoran
+    ports:
+      - "127.0.0.1:8080:8080"
+volumes:
+  db:

@@ -65,6 +65,17 @@ later. Any other language posts the same lines to `/api/lines`; `check.sh` shows
 `run.file` copies the file beside the run's lines and sends it after them, so the original may
 change or go. A run started from a tree with uncommitted changes sends them as `diff.patch`.
 
+## Try it
+
+```sh
+docker compose up -d
+python3 demo/seed.py
+```
+
+Then open http://localhost:8080. That is alsoran with a Postgres of its own, listening on this
+machine only, filled with made-up experiments. Files are off until it has an S3 store. The image
+is built for x86-64; Apple silicon runs it emulated.
+
 ## Run
 
 ```sh
