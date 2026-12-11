@@ -20,12 +20,13 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 5 of 7, first part. The service takes lines and shows them as plain HTML: a board, projects,
-experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Up to
-six ticked runs compare side by side at `/compare?runs=...`. Titles, notes, conclusions and pages
-are written in the browser or over the API. Runs, experiments and projects hold files, kept in
-an S3 store. The Rust core and the Python wrapper write a run to a local file and send it in the
-background. Storage, the trash and the minute pass come next.
+Step 5 of 7, second part. The service takes lines and shows them as plain HTML: a board,
+projects, experiments (the variant table, one chart, the run marks, what differs, a page) and
+runs. Up to six ticked runs compare side by side at `/compare?runs=...`. Titles, notes,
+conclusions and pages are written in the browser or over the API. Runs, experiments and projects
+hold files, kept in an S3 store. Deleting moves to the trash; `/storage` shows what is stored and
+restores. The Rust core and the Python wrapper write a run to a local file and send it in the
+background. The minute pass (Telegram, removal after 30 days) comes next.
 
 Not released yet: the crate, the wheel and the image come with the first version.
 
@@ -35,7 +36,7 @@ Not released yet: the crate, the wheel and the image come with the first version
 | `core/` | The run side, a Rust crate: local file first, sent in the background. |
 | `python/` | The Python wrapper around the core. |
 | `demo/` | Made-up experiments to look at the screens with. |
-| `dev/` | A throwaway file store for a laptop. |
+| `dev/` | For a laptop: a throwaway file store, and every test against its own database. |
 
 ## Use
 
@@ -109,14 +110,13 @@ Files need an S3 store; without one, everything else works and files are off.
 ## Test
 
 ```sh
-export ALSORAN_TEST_DATABASE_URL=postgres://alsoran@127.0.0.1:5433/alsoran
-export ALSORAN_TEST_URL=http://127.0.0.1:8080      # a running alsoran, for the run side
-. dev/store.env                                    # the store's settings, for the file tests
-cargo test --release
-cd python && maturin develop && python -m pytest tests
+dev/test.sh
 ```
 
-Without the variables, the tests that need them skip themselves.
+It makes a database of its own (`alsoran_test`), starts an alsoran of its own on port 8089, runs
+the Rust and Python tests against them and stops it again, so nothing lands on the board in use.
+Run by hand with `cargo test`, the tests that need `ALSORAN_TEST_DATABASE_URL` or
+`ALSORAN_TEST_URL` skip themselves when those are not set.
 
 ## Licence
 
