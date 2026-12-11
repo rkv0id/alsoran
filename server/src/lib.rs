@@ -14,6 +14,7 @@ pub mod board;
 pub mod chart;
 pub mod db;
 pub mod edit;
+pub mod files;
 pub mod limits;
 pub mod lines;
 pub mod model;
@@ -22,7 +23,7 @@ pub mod read;
 pub mod stats;
 pub mod view;
 
-use axum::extract::{DefaultBodyLimit, Form, Path, Query, RawQuery, Request, State};
+use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, RawQuery, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -30,6 +31,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use db::Db;
 use edit::Outcome;
+use files::{Owner, Refusal};
 use lines::Error;
 use model::Ask;
 use serde_json::{json, Value};
@@ -42,6 +44,8 @@ pub struct App {
     pub db: Arc<Db>,
     /// The time zone the screens write times in, as Postgres names it: "Europe/Amsterdam".
     pub zone: String,
+    /// The object store for files. Without one, everything else works and files are off.
+    pub store: Option<files::Store>,
 }
 
 type Shared = State<Arc<App>>;
@@ -71,6 +75,17 @@ pub fn app(app: Arc<App>) -> Router {
         )
         .route("/edit/r/{id}", get(edit_run).post(save_run))
         .route("/edit/r/{id}/aside", post(save_aside))
+        .route(
+            "/files/{kind}/{*rest}",
+            get(file_get).put(file_put).delete(file_delete),
+        )
+        .route(
+            "/edit/files/{kind}/{*rest}",
+            post(file_upload).layer(DefaultBodyLimit::max(
+                limits::FILE_BYTES as usize + 1024 * 1024,
+            )),
+        )
+        .route("/edit/unfile/{kind}/{*rest}", post(file_unfile))
         .route("/a/{file}", get(assets::asset))
         .route("/favicon.svg", get(assets::favicon))
         .fallback(|| async { missing() })
@@ -226,9 +241,17 @@ async fn project(State(app): Shared, Path(file): Path<String>) -> Response {
         let Some(found) = board::project(&app.db, name).await? else {
             return Ok(missing());
         };
+        let held = files_of(&app, "p", &[name]).await?;
         if json {
+            let mut found = serde_json::to_value(&found)?;
+            found["files"] = json!(held);
             return Ok(Json(found).into_response());
         }
+        let files = view::Files {
+            address: format!("p/{name}"),
+            files: &held,
+            store: app.store.is_some(),
+        };
         let running = found.experiments.iter().any(|e| e.running > 0);
         let frame = frame(
             &app,
@@ -238,7 +261,7 @@ async fn project(State(app): Shared, Path(file): Path<String>) -> Response {
             false,
         )
         .await?;
-        Ok(view::page(&frame, view::project(&found)).into_response())
+        Ok(view::page(&frame, view::project(&found, &files)).into_response())
     };
     shown(found.await)
 }
@@ -257,8 +280,13 @@ async fn experiment(
         let Some(found) = model::experiment(&app.db, &app.zone, &project, name, &ask).await? else {
             return Ok(missing());
         };
+        let held = files_of(&app, "e", &[&project, name]).await?;
         match kind {
-            "json" => return Ok(Json(found).into_response()),
+            "json" => {
+                let mut found = serde_json::to_value(&found)?;
+                found["files"] = json!(held);
+                return Ok(Json(found).into_response());
+            }
             "md" => {
                 let headers = [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")];
                 return Ok((headers, view::markdown(&found)).into_response());
@@ -282,7 +310,12 @@ async fn experiment(
             found.chart.is_some(),
         )
         .await?;
-        Ok(view::page(&frame, view::experiment(&found, &ask)).into_response())
+        let files = view::Files {
+            address: format!("e/{project}/{name}"),
+            files: &held,
+            store: app.store.is_some(),
+        };
+        Ok(view::page(&frame, view::experiment(&found, &ask, &files)).into_response())
     };
     shown(found.await)
 }
@@ -314,9 +347,11 @@ async fn run(State(app): Shared, Path(file): Path<String>, RawQuery(query): RawQ
         .map_or((file.as_str(), false), |id| (id, true));
     let with_points = !json || query.is_some_and(|q| q.split('&').any(|part| part == "points=1"));
     let found = async {
-        let Some(found) = read::run_json(&app.db, id, with_points).await? else {
+        let Some(mut found) = read::run_json(&app.db, id, with_points).await? else {
             return Ok(missing());
         };
+        let held = files_of(&app, "r", &[id]).await?;
+        found["files"] = json!(held);
         if json {
             return Ok(Json(found).into_response());
         }
@@ -325,7 +360,12 @@ async fn run(State(app): Shared, Path(file): Path<String>, RawQuery(query): RawQ
         };
         let (label, path) = run_path(&found, id);
         let frame = frame(&app, &label, path, found["status"] == "running", true).await?;
-        Ok(view::page(&frame, view::run(&found, &around)).into_response())
+        let files = view::Files {
+            address: format!("r/{id}"),
+            files: &held,
+            store: app.store.is_some(),
+        };
+        Ok(view::page(&frame, view::run(&found, &around, &files)).into_response())
     };
     shown(found.await)
 }
@@ -564,6 +604,185 @@ async fn save_aside(State(app): Shared, Path(id): Path<String>, Form(form): Form
         )
     };
     shown(work.await)
+}
+
+// ---- files: one address per file. PUT stores it, GET reads it, DELETE removes it.
+
+/// Splits "run/figures/a.png" into who owns the file and its path there.
+fn file_address<'a>(kind: &str, rest: &'a str, with_path: bool) -> Option<(Vec<&'a str>, &'a str)> {
+    let owners = if kind == "e" { 2 } else { 1 };
+    let mut parts: Vec<&str> = rest.splitn(owners + 1, '/').collect();
+    let path = if with_path && parts.len() == owners + 1 {
+        parts.pop()?
+    } else {
+        ""
+    };
+    (parts.len() == owners && with_path != path.is_empty()).then_some((parts, path))
+}
+
+async fn file_owner(
+    app: &App,
+    kind: &str,
+    rest: &str,
+    with_path: bool,
+) -> Result<(Owner, String), Refusal> {
+    let (parts, path) = file_address(kind, rest, with_path).ok_or(Refusal::Missing)?;
+    let owner = files::owner(&app.db, kind, &parts)
+        .await
+        .map_err(|error| Refusal::Store(error.to_string()))?;
+    Ok((owner.ok_or(Refusal::Missing)?, path.to_string()))
+}
+
+fn refused(refusal: Refusal) -> Response {
+    let (status, words) = match refusal {
+        Refusal::Missing => (StatusCode::NOT_FOUND, "nothing by that name".to_string()),
+        Refusal::Rule(status, words) => (status, words),
+        Refusal::Store(words) => (StatusCode::SERVICE_UNAVAILABLE, words),
+    };
+    (status, Json(json!({ "error": words }))).into_response()
+}
+
+async fn file_put(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let length = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    let work = async {
+        let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
+        // A file put at a run's address is the run's own. The browser's form marks its files as by hand.
+        let by_run = matches!(owner, Owner::Run(_));
+        files::put(
+            &app.db,
+            app.store.as_ref(),
+            &owner,
+            &path,
+            length,
+            request.into_body(),
+            by_run,
+        )
+        .await
+    };
+    match work.await {
+        Ok(file) => Json(file).into_response(),
+        Err(refusal) => refused(refusal),
+    }
+}
+
+async fn file_get(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let work = async {
+        let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
+        files::get(&app.db, app.store.as_ref(), &owner, &path).await
+    };
+    work.await.unwrap_or_else(refused)
+}
+
+async fn file_delete(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let work = async {
+        let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
+        files::remove(&app.db, app.store.as_ref(), &owner, &path).await
+    };
+    match work.await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(refusal) => refused(refusal),
+    }
+}
+
+/// Where a file's owner is shown.
+fn file_screen(kind: &str, rest: &str) -> String {
+    let owner = file_address(kind, rest, true)
+        .or_else(|| file_address(kind, rest, false))
+        .map(|(parts, _)| parts.join("/"));
+    match (kind, owner) {
+        ("r", Some(id)) => format!("/r/{id}#files"),
+        (_, Some(path)) => format!("/p/{path}#files"),
+        _ => "/".into(),
+    }
+}
+
+/// After a form about files: back to the screen, or a plain page that says why not.
+async fn file_done(app: &App, done: Result<(), Refusal>, back: &str) -> Response {
+    let words = match done {
+        Ok(()) => return Redirect::to(back).into_response(),
+        Err(Refusal::Missing) => return missing(),
+        Err(Refusal::Rule(_, words) | Refusal::Store(words)) => words,
+    };
+    let frame = frame(app, "Not saved", Vec::new(), false, false).await;
+    match frame {
+        Ok(frame) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            view::page(&frame, view::notice(&words, back)),
+        )
+            .into_response(),
+        Err(error) => unavailable(&*error),
+    }
+}
+
+/// The browser's form: one or more files, added by hand.
+async fn file_upload(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+    mut form: Multipart,
+) -> Response {
+    let work = async {
+        let (owner, _) = file_owner(&app, &kind, &rest, false).await?;
+        let rule = |words: String| Refusal::Rule(StatusCode::UNPROCESSABLE_ENTITY, words);
+        while let Some(field) = form
+            .next_field()
+            .await
+            .map_err(|error| rule(error.body_text()))?
+        {
+            let Some(name) = field
+                .file_name()
+                .map(|name| name.rsplit(['/', '\\']).next().unwrap_or(name).to_string())
+            else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            // A form does not say how long a file is, so this one is held in memory: 20 MB at most.
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|error| rule(format!("{name}: {}", error.body_text())))?;
+            let length = Some(bytes.len() as u64);
+            files::put(
+                &app.db,
+                app.store.as_ref(),
+                &owner,
+                &name,
+                length,
+                bytes.into(),
+                false,
+            )
+            .await?;
+        }
+        Ok(())
+    };
+    let done = work.await;
+    file_done(&app, done, &file_screen(&kind, &rest)).await
+}
+
+async fn file_unfile(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let work = async {
+        let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
+        files::remove(&app.db, app.store.as_ref(), &owner, &path).await
+    };
+    let done = work.await;
+    file_done(&app, done, &file_screen(&kind, &rest)).await
+}
+
+/// The files of a run, an experiment or a project, for its screen.
+async fn files_of(app: &App, kind: &str, parts: &[&str]) -> Result<Vec<files::FileRow>, Error> {
+    match files::owner(&app.db, kind, parts).await? {
+        Some(owner) => files::list(&app.db, &owner).await,
+        None => Ok(Vec::new()),
+    }
 }
 
 fn missing() -> Response {

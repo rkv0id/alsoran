@@ -1,6 +1,6 @@
 /* alsoran style kit: the colours, type and sizes of the screens, for light and dark.
    A figure shown on a page is an image, and an image cannot load another file. So paste
-   this into the figure's own <style>; it then follows the reader's theme by itself.
+   this into the figure's own style block; it then follows the reader's theme by itself.
    Use the names, never the values: fill="var(--ink)", stroke="var(--line)". */
 :root {
   --bg: #f2f6fb; --panel: #f9fbfe; --ink: #0e3a63; --soft: #4d6d8f; --flow: #0b7cc4; --red: #d23b28;

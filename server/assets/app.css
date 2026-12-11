@@ -240,6 +240,21 @@ button.link:hover { text-decoration: underline; }
 .md th { color: var(--soft); font-size: 13px; border-top: 0; }
 .md blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line); }
 
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.thumbs a { display: block; aspect-ratio: 4 / 3; border: 1px solid var(--line); background: var(--bg); }
+.thumbs img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.fl > div { align-items: baseline; }
+.fl a { font-weight: 500; overflow-wrap: anywhere; min-width: 0; text-align: left; }
+.fl form { display: inline; margin-left: 8px; }
+.del { color: var(--red); }
+.say summary { padding: 0; font: inherit; font-size: 13px; color: var(--soft); }
+.say[open] > summary { padding-bottom: 2px; }
+.say code { display: block; margin-top: 4px; padding: 2px 6px; font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--faint); overflow-wrap: anywhere; user-select: all; }
+.up { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.up input { min-width: 0; flex: 1; color: var(--soft); }
+.up input::file-selector-button { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); padding: 3px 9px; margin-right: 8px; cursor: pointer; }
+.proj > .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
 /* board and project */
 .board { max-width: 1560px; margin: 0 auto; padding: 16px 20px 20px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 .board > div { display: flex; flex-direction: column; gap: 14px; min-width: 0; }

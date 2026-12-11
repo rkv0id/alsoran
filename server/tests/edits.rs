@@ -148,7 +148,7 @@ async fn what_a_person_writes_wins_over_what_a_run_sent() {
         .await
         .unwrap()
         .unwrap();
-    let html = view::experiment(&e, &Ask::default()).into_string();
+    let html = view::experiment(&e, &Ask::default(), &view::Files::none()).into_string();
     assert!(
         html.contains("&lt;script&gt;x&lt;/script&gt;")
             && !html.contains("<script>x")
@@ -241,7 +241,9 @@ async fn changes_that_break_a_rule_are_refused_with_the_reason() {
         ),
         (Some("a project"), Some("hello"), 2)
     );
-    assert!(view::project(&found).into_string().contains("<p>hello</p>"));
+    assert!(view::project(&found, &view::Files::none())
+        .into_string()
+        .contains("<p>hello</p>"));
 }
 
 #[tokio::test]

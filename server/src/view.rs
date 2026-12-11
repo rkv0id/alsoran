@@ -169,7 +169,106 @@ fn with_unit(words: &str, unit: Option<&String>) -> String {
     }
 }
 
-pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
+/// The files of one run, experiment or project, and where they are served.
+pub struct Files<'a> {
+    /// "r/<run>", "e/<project>/<experiment>" or "p/<project>".
+    pub address: String,
+    pub files: &'a [crate::files::FileRow],
+    /// A file store is set, so files can be added.
+    pub store: bool,
+}
+
+impl Files<'static> {
+    /// No files and no store: for a screen drawn without them.
+    pub fn none() -> Self {
+        Self {
+            address: String::new(),
+            files: &[],
+            store: false,
+        }
+    }
+}
+
+/// The markdown that puts a file on a page: a picture is shown, anything else is linked.
+/// A page's own file goes by its name. A run's file goes by its address, on any page.
+pub fn page_words(address: &str, file: &crate::files::FileRow) -> String {
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    let target = if address.starts_with("r/") {
+        format!("/files/{address}/{}", crate::page::encode(&file.path))
+    } else if file.path.contains([' ', '(', ')', '<', '>']) {
+        format!("<{}>", file.path)
+    } else {
+        file.path.clone()
+    };
+    match file.is_image() {
+        true => format!(
+            "![{}]({target})",
+            name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+        ),
+        false => format!("[{name}]({target})"),
+    }
+}
+
+/// The files of one owner: pictures as thumbnails, every file as a link, a form to add more.
+pub fn files_panel(f: &Files) -> Markup {
+    let href = |path: &str| format!("/files/{}/{}", f.address, crate::page::encode(path));
+    let weight: i64 = f.files.iter().map(|file| file.bytes).sum();
+    let hint = if f.files.is_empty() {
+        String::new()
+    } else {
+        format!("{}, {}", f.files.len(), crate::files::size(weight))
+    };
+    html! {
+        section.panel #files {
+            header { h2 { "Files" } span { (hint) } }
+            @if f.files.iter().any(|file| file.is_image()) {
+                div.thumbs {
+                    @for file in f.files.iter().filter(|file| file.is_image()) {
+                        a href=(href(&file.path)) title=(file.path) { img loading="lazy" src=(href(&file.path)) alt=(file.path); }
+                    }
+                }
+            }
+            @if !f.files.is_empty() {
+                div.kv.fl {
+                    @for file in f.files {
+                        div {
+                            a href=(href(&file.path)) { (file.path) }
+                            span.nw {
+                                (crate::files::size(file.bytes))
+                                @if !file.by_run {
+                                    form method="post" action=(format!("/edit/unfile/{}/{}", f.address, crate::page::encode(&file.path))) {
+                                        button.link.del title=(format!("Remove {}", file.path)) aria-label=(format!("Remove {}", file.path)) { "×" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            @if !f.files.is_empty() {
+                details.say {
+                    summary { "For a page" }
+                    @for file in f.files { code { (page_words(&f.address, file)) } }
+                }
+            }
+            @if f.store {
+                form.up method="post" enctype="multipart/form-data" action=(format!("/edit/files/{}", f.address)) {
+                    input type="file" name="file" multiple required;
+                    button.link { "Add" }
+                }
+            } @else if f.files.is_empty() {
+                p.small { "No file store is set." }
+            }
+        }
+    }
+}
+
+/// A plain page for a form that was refused.
+pub fn notice(words: &str, back: &str) -> Markup {
+    html! { main.list { h1 { "Not saved" } p.refused { (words) "." } p { a href=(back) { "Back" } } } }
+}
+
+pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
     let c = &e.counts;
     html! {
         main.exp {
@@ -220,7 +319,7 @@ pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
                     @if let Some(page) = e.page.as_deref().filter(|p| !p.is_empty()) {
                         section.panel #page {
                             header { h2 { "Page" } span { a href=(format!("/edit/p/{}/{}", e.project, e.name)) { "Edit" } } }
-                            div.md { (PreEscaped(crate::page::render(page, &format!("/files/p/{}/{}/", e.project, e.name)))) }
+                            div.md { (PreEscaped(crate::page::render(page, &format!("/files/e/{}/{}/", e.project, e.name)))) }
                         }
                     }
                 }
@@ -245,6 +344,7 @@ pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
                         a href=(format!("{}#runs", link(e, ask, &[("runs", Some("1"))]))) { "List the runs" }
                     }))
                     (panel("What differs", &format!("across {} runs", c.runs), differs(e)))
+                    (files_panel(files))
                 }
             }
         }
@@ -534,7 +634,7 @@ fn text<'a>(run: &'a Value, key: &str) -> Option<&'a str> {
     run[key].as_str().filter(|t| !t.is_empty())
 }
 
-pub fn run(run: &Value, around: &Around) -> Markup {
+pub fn run(run: &Value, around: &Around, files: &Files) -> Markup {
     let status = text(run, "status").unwrap_or("running");
     let repeat = model::words(Some(&run["repeat"]).filter(|r| !r.is_null()));
     let variant = text(run, "variant").unwrap_or("default");
@@ -665,6 +765,7 @@ pub fn run(run: &Value, around: &Around) -> Markup {
                 @if curves.len() > 12 { p.small { "The first 12 curves are drawn. All " (curves.len()) " are in the table." } }
             }
             div.col {
+                (files_panel(files))
                 (panel("Config", &if config.is_empty() { String::new() } else { format!("{vary} of {} vary", config.len()) }, html! {
                     @if config.is_empty() { p.small { "No config sent." } } @else {
                         div.kv {
@@ -830,7 +931,7 @@ pub fn board(b: &crate::board::Board) -> Markup {
 }
 
 /// A project: its note, its page, its experiments.
-pub fn project(p: &crate::board::Project) -> Markup {
+pub fn project(p: &crate::board::Project, files: &Files) -> Markup {
     let edit = format!("/edit/p/{}", p.name);
     html! {
         main.proj {
@@ -849,12 +950,15 @@ pub fn project(p: &crate::board::Project) -> Markup {
                 header { h2 { "Experiments" } span { "latest first" } }
                 @if p.experiments.is_empty() { p.empty { "No experiments yet." } } @else { div { (listed(&p.experiments, false)) } }
             }
-            section.panel {
-                header { h2 { "Page" } span { a href=(edit) { "Edit" } } }
-                @match p.page.as_deref().filter(|page| !page.is_empty()) {
-                    Some(page) => { div.md { (PreEscaped(crate::page::render(page, &format!("/files/p/{}/", p.name)))) } },
-                    None => { p.small { "No page yet. A page holds what the project is for and what was learned." } },
+            div.col {
+                section.panel {
+                    header { h2 { "Page" } span { a href=(edit) { "Edit" } } }
+                    @match p.page.as_deref().filter(|page| !page.is_empty()) {
+                        Some(page) => { div.md { (PreEscaped(crate::page::render(page, &format!("/files/p/{}/", p.name)))) } },
+                        None => { p.small { "No page yet. A page holds what the project is for and what was learned." } },
+                    }
                 }
+                (files_panel(files))
             }
         }
     }
@@ -885,7 +989,7 @@ pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -
                         }
                         span {
                             "At most " (num(f.limit as f64)) " characters."
-                            @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file of this page, by name: ![caption](name.svg). HTML is shown as text." }
+                            @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file: ![caption](name.svg). Each file's exact words are under Files, For a page. HTML is shown as text." }
                         }
                     }
                 }

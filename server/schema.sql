@@ -94,3 +94,21 @@ create table if not exists chunk (
     primary key (run, key, no),
     foreign key (run, key) references curve on delete cascade
 );
+
+-- A file belongs to one run, one experiment or one project. Its bytes live in the object
+-- store under "f/<id>"; replacing a path keeps the id and writes over the object.
+create table if not exists file (
+    id bigserial primary key,
+    run text references run(id) on delete cascade,
+    experiment bigint references experiment(id) on delete cascade,
+    project bigint references project(id) on delete cascade,
+    path text not null,
+    bytes bigint not null,
+    kind text not null,
+    by_run boolean not null default false,
+    created timestamptz not null default now(),
+    check (num_nonnulls(run, experiment, project) = 1)
+);
+create unique index if not exists file_run on file (run, path) where run is not null;
+create unique index if not exists file_experiment on file (experiment, path) where experiment is not null;
+create unique index if not exists file_project on file (project, path) where project is not null;

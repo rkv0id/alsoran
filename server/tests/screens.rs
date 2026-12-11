@@ -356,7 +356,7 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
     let id = send(&db, &p, start, lines).await;
     let ask = Ask::default();
     let e = load(&db, &p, Ask::default()).await;
-    let html = view::experiment(&e, &ask).into_string();
+    let html = view::experiment(&e, &ask, &view::Files::none()).into_string();
     for expected in [
         "A &amp; B",
         "why &lt;i&gt;not&lt;/i&gt;",
@@ -374,7 +374,7 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
     let run = read::run_json(&db, &id, true).await.unwrap().unwrap();
     let around = model::around(&db, "UTC", &id).await.unwrap().unwrap();
     assert_eq!(around.when, "1 Jan, 00:00 to 00:41");
-    let html = view::run(&run, &around).into_string();
+    let html = view::run(&run, &around, &view::Files::none()).into_string();
     for expected in [
         "&lt;script&gt;alert(1)&lt;/script&gt;",
         "seed 1",

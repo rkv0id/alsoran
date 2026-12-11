@@ -1,6 +1,7 @@
 //! Pages: markdown a person or an agent wrote, turned into HTML that cannot do anything.
 //! Raw HTML comes out as text. Links go to web addresses or stay inside alsoran. Images are
-//! files of the same project or experiment, named by file name.
+//! files kept in alsoran: the page's own by file name, any other by its `/files/` address.
+//! A link to a bare file name goes to the page's own file.
 
 use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
 
@@ -18,6 +19,11 @@ pub fn render(markdown: &str, files: &str) -> String {
             id,
         }) => {
             if safe_link(&dest_url) {
+                let dest_url = if own_file(&dest_url) {
+                    CowStr::from(format!("{files}{}", encode(&dest_url)))
+                } else {
+                    dest_url
+                };
                 Some(Event::Start(Tag::Link {
                     link_type,
                     dest_url,
@@ -35,11 +41,14 @@ pub fn render(markdown: &str, files: &str) -> String {
             title,
             id,
         }) => {
-            if dest_url.contains(':') || dest_url.starts_with('/') {
-                dropped += 1; // not one of the page's own files: its words stay, the picture does not
+            let dest_url = if dest_url.starts_with("/files/") {
+                dest_url // a file kept here, of a run or of another page
+            } else if own_file(&dest_url) {
+                CowStr::from(format!("{files}{}", encode(&dest_url)))
+            } else {
+                dropped += 1; // not a file kept here: its words stay, the picture does not
                 return None;
-            }
-            let dest_url = CowStr::from(format!("{files}{}", encode(&dest_url)));
+            };
             Some(Event::Start(Tag::Image {
                 link_type,
                 dest_url,
@@ -58,6 +67,11 @@ pub fn render(markdown: &str, files: &str) -> String {
     // Raw HTML was turned into text above, so every tag here is one the renderer wrote.
     out.replace("<img ", "<img loading=\"lazy\" ")
         .replace("<a href=\"http", "<a rel=\"noreferrer\" href=\"http")
+}
+
+/// A bare name: one of the page's own files, not an address.
+fn own_file(dest: &str) -> bool {
+    !dest.is_empty() && !dest.contains(':') && !dest.starts_with(['/', '#', '?'])
 }
 
 /// Web addresses, mail, and addresses inside alsoran. Nothing that runs.
@@ -113,14 +127,14 @@ mod tests {
         assert!(html.contains("<a rel=\"noreferrer\" href=\"https://example.com\">d</a>"));
         assert!(
             html.contains("<a href=\"/p/brain\">e</a>")
-                && html.contains("<a href=\"other-page\">f</a>")
+                && html.contains("<a href=\"/f/other-page\">f</a>")
         );
     }
 
     #[test]
     fn images_are_the_pages_own_files() {
         // A file name with a space goes in angle brackets: that is markdown's own rule.
-        let html = render("![By task](<by task.png>) ![loss](loss.svg) ![far](https://example.com/x.png) ![root](/etc/x.png)", "/files/p/brain/sweep/");
+        let html = render("![By task](<by task.png>) ![loss](loss.svg) ![far](https://example.com/x.png) ![root](/etc/x.png) [the plan](<the plan.pdf>) [top](#top)", "/files/p/brain/sweep/");
         assert!(
             html.contains(
                 "<img loading=\"lazy\" src=\"/files/p/brain/sweep/by%20task.png\" alt=\"By task\""
@@ -130,6 +144,22 @@ mod tests {
         assert!(html.contains("src=\"/files/p/brain/sweep/loss.svg\""));
         assert!(!html.contains("example.com") && !html.contains("/etc/x.png"));
         assert_eq!(html.matches("<img").count(), 2);
+        // A link to a bare name is a link to the page's own file.
+        assert!(html.contains("<a href=\"/files/p/brain/sweep/the%20plan.pdf\">the plan</a>"));
+        assert!(html.contains("<a href=\"#top\">top</a>"));
+    }
+
+    #[test]
+    fn a_page_shows_any_file_kept_here_by_its_address() {
+        let html = render(
+            "![of a run](/files/r/01J/figures/by%20task.svg) ![not a file](/r/01J)",
+            "/files/e/brain/sweep/",
+        );
+        assert!(
+            html.contains("src=\"/files/r/01J/figures/by%20task.svg\" alt=\"of a run\""),
+            "{html}"
+        );
+        assert_eq!(html.matches("<img").count(), 1);
     }
 
     #[test]

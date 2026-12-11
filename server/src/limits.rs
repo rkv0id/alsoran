@@ -25,3 +25,9 @@ pub const COMMIT: usize = 64;
 pub const UNIT: usize = 16;
 /// Client times outside 1970..2100 (unix seconds) are dropped and the server's clock is used.
 pub const TIME_MAX: f64 = 4_102_444_800.0;
+/// Files: one file, a path, and what one run, experiment or project may hold.
+pub const FILE_BYTES: u64 = 20 * 1024 * 1024;
+pub const FILE_PATH: usize = 200;
+pub const RUN_FILES: i64 = 200;
+pub const PAGE_FILES: i64 = 100;
+pub const OWNER_BYTES: i64 = 200 * 1024 * 1024;
