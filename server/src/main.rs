@@ -61,6 +61,9 @@ async fn main() {
     let own = std::env::var("ALSORAN_OWN_URL")
         .ok()
         .filter(|own| !own.is_empty());
+    if let Some(own) = &own {
+        let _ = alsoran_server::OWN_URL.set(own.clone());
+    }
     let messages = if telegram.is_some() {
         "Telegram on"
     } else {

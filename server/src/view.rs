@@ -30,6 +30,11 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (frame.title) " · alsoran" }
                 link rel="icon" type="image/svg+xml" href="/favicon.svg";
+                link rel="manifest" href="/manifest.webmanifest";
+                link rel="apple-touch-icon" href="/a/icon-180.png";
+                meta name="apple-mobile-web-app-title" content="alsoran";
+                meta name="theme-color" content="#f9fbfe" media="(prefers-color-scheme: light)";
+                meta name="theme-color" content="#12436f" media="(prefers-color-scheme: dark)";
                 link rel="stylesheet" href=(assets::CSS_HREF.as_str());
                 @if frame.refresh { meta http-equiv="refresh" content="30"; }
                 @if frame.hover { script src=(assets::HOVER_HREF.as_str()) defer {} }

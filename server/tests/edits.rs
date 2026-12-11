@@ -4,7 +4,7 @@ use alsoran_server::db::Db;
 use alsoran_server::edit::{self, Outcome};
 use alsoran_server::lines::apply_batch;
 use alsoran_server::model::{self, Ask};
-use alsoran_server::{board, foreign, read, view};
+use alsoran_server::{board, foreign, foreign_for, read, view};
 use axum::http::Method;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -428,4 +428,18 @@ fn a_change_is_taken_only_from_alsoran_itself() {
     // No origin: not a browser. Reading never needs one.
     assert!(!foreign(&Method::POST, None, host));
     assert!(!foreign(&Method::GET, Some("https://evil.example"), host));
+    // Behind a proxy that changes the Host, alsoran's own address still counts as home.
+    let (inside, own) = (
+        Some("alsoran.alsoran.svc:8080"),
+        Some("https://alsoran.example.ts.net/"),
+    );
+    let from_own = Some("https://alsoran.example.ts.net");
+    assert!(foreign_for(&Method::POST, from_own, inside, None));
+    assert!(!foreign_for(&Method::POST, from_own, inside, own));
+    assert!(foreign_for(
+        &Method::POST,
+        Some("https://evil.example"),
+        inside,
+        own
+    ));
 }

@@ -120,6 +120,7 @@ pub fn app(app: Arc<App>) -> Router {
         )
         .route("/a/{file}", get(assets::asset))
         .route("/favicon.svg", get(assets::favicon))
+        .route("/manifest.webmanifest", get(assets::manifest))
         .fallback(|| async { missing() })
         .layer(middleware::from_fn(own_origin))
         .layer(DefaultBodyLimit::max(limits::BATCH_BYTES))
@@ -137,10 +138,11 @@ async fn own_origin(request: Request, next: Next) -> Response {
                 .get(name)
                 .and_then(|value| value.to_str().ok())
         };
-        foreign(
+        foreign_for(
             request.method(),
             header(header::ORIGIN),
             header(header::HOST),
+            OWN_URL.get().map(String::as_str),
         )
     };
     if foreign {
@@ -153,11 +155,30 @@ async fn own_origin(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// alsoran's own address, when it is set (ALSORAN_OWN_URL). Behind a proxy the Host a request
+/// carries may not be the name the browser used; the own address is.
+pub static OWN_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// True for a request that changes something and says it comes from somewhere else.
 pub fn foreign(method: &Method, origin: Option<&str>, host: Option<&str>) -> bool {
+    foreign_for(method, origin, host, None)
+}
+
+/// The same, with alsoran's own address counted as home too.
+pub fn foreign_for(
+    method: &Method,
+    origin: Option<&str>,
+    host: Option<&str>,
+    own: Option<&str>,
+) -> bool {
     let changes = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-    let origin = origin.map(|origin| origin.split_once("://").map_or(origin, |(_, host)| host));
-    changes && origin.is_some() && origin != host
+    let name = |url: &str| -> String {
+        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+        rest.split('/').next().unwrap_or(rest).to_string()
+    };
+    let origin = origin.map(name);
+    let home = origin == host.map(str::to_string) || (own.is_some() && origin == own.map(name));
+    changes && origin.is_some() && !home
 }
 
 async fn post_lines(State(app): Shared, body: String) -> Response {

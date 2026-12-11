@@ -81,6 +81,12 @@ curl -X PATCH http://127.0.0.1:8080/api/p/brain/lookahead-sweep -H 'Content-Type
   -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead"}'
 ```
 
+## As an app
+
+Served over HTTPS, alsoran can be installed: "Add to Dock" in Safari on a Mac, "Add to Home
+Screen" on a phone, "Install" in Chrome. It opens in its own window with its own icon. It
+keeps nothing on the device and still needs the tailnet.
+
 ## Files
 
 A file has one address, and the same address takes it, gives it back and removes it:
@@ -118,7 +124,7 @@ what the trash has held for 30 days.
 | Setting | Holds |
 |---|---|
 | `ALSORAN_TELEGRAM_TOKEN`, `ALSORAN_TELEGRAM_CHAT` | The bot's token and the chat to write to. Unset: no messages. |
-| `ALSORAN_OWN_URL` | alsoran's own address, for the link in each message. |
+| `ALSORAN_OWN_URL` | alsoran's own address: the link in each message, and what forms count as home behind a proxy. |
 
 A run is silent after five minutes without a line, or after the `silent_after` seconds of its
 start line. A run that turned beats off is given a day.

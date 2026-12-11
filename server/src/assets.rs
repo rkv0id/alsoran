@@ -25,6 +25,9 @@ pub async fn asset(Path(name): Path<String>) -> Response {
         "app.css" => ("text/css; charset=utf-8", CSS.as_bytes()),
         "hover.js" => ("text/javascript; charset=utf-8", HOVER.as_bytes()),
         "copy.js" => ("text/javascript; charset=utf-8", COPY.as_bytes()),
+        "icon-180.png" => ("image/png", include_bytes!("../assets/icon-180.png")),
+        "icon-192.png" => ("image/png", include_bytes!("../assets/icon-192.png")),
+        "icon-512.png" => ("image/png", include_bytes!("../assets/icon-512.png")),
         "barlow-400.woff2" => ("font/woff2", include_bytes!("../assets/barlow-400.woff2")),
         "barlow-500.woff2" => ("font/woff2", include_bytes!("../assets/barlow-500.woff2")),
         "barlow-600.woff2" => ("font/woff2", include_bytes!("../assets/barlow-600.woff2")),
@@ -41,6 +44,17 @@ pub async fn asset(Path(name): Path<String>) -> Response {
     let headers = [
         (header::CONTENT_TYPE, kind),
         (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+    ];
+    (headers, body).into_response()
+}
+
+/// What a phone or a laptop needs to install alsoran as an app: a name, where it starts, how it
+/// opens, and its icon. It still needs the tailnet; nothing is kept on the device.
+pub async fn manifest() -> Response {
+    let body = r##"{"name":"alsoran","short_name":"alsoran","description":"A very light experiment tracker.","start_url":"/","scope":"/","display":"standalone","background_color":"#0f3a63","theme_color":"#12436f","icons":[{"src":"/a/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},{"src":"/a/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}"##;
+    let headers = [
+        (header::CONTENT_TYPE, "application/manifest+json"),
+        (header::CACHE_CONTROL, "public, max-age=86400"),
     ];
     (headers, body).into_response()
 }
