@@ -143,6 +143,8 @@ pub struct Experiment {
     pub note: Option<String>,
     pub conclusion: Option<String>,
     pub baseline: Option<String>,
+    /// The page, as the markdown that was written.
+    pub page: Option<String>,
     pub sort: String,
     pub down: bool,
     /// The column the table is read by: the sorted metric, or the first one.
@@ -197,7 +199,7 @@ pub async fn experiment(
     let mut q = Q::new(&conn.client, &mut conn.cache);
     let Some(row) = q
         .query_opt(
-            "select e.id, e.title, e.note, e.conclusion, e.baseline \
+            "select e.id, e.title, e.note, e.conclusion, e.baseline, e.page \
              from experiment e join project p on p.id = e.project \
              where p.name = $1 and e.name = $2 and e.deleted is null and p.deleted is null",
             &[&project, &name],
@@ -612,6 +614,7 @@ pub async fn experiment(
         note: row.get(2),
         conclusion: row.get(3),
         baseline: row.get(4),
+        page: row.get(5),
         sort,
         down,
         focus,

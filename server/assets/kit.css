@@ -1,0 +1,27 @@
+/* alsoran style kit: the colours, type and sizes of the screens, for light and dark.
+   A figure shown on a page is an image, and an image cannot load another file. So paste
+   this into the figure's own <style>; it then follows the reader's theme by itself.
+   Use the names, never the values: fill="var(--ink)", stroke="var(--line)". */
+:root {
+  --bg: #f2f6fb; --panel: #f9fbfe; --ink: #0e3a63; --soft: #4d6d8f; --flow: #0b7cc4; --red: #d23b28;
+  --line: rgba(14, 58, 99, .28); --faint: rgba(14, 58, 99, .12);
+  --s0: #00b894; --s1: #f2a600; --s2: #ee7fac; --s3: #6a4ce2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f3a63; --panel: #12436f; --ink: #e9f2fc; --soft: #a9c6e4; --flow: #7fd4ff; --red: #ff7360;
+    --line: rgba(233, 242, 252, .3); --faint: rgba(233, 242, 252, .14);
+    --s0: #00a888; --s1: #d28e05; --s2: #ea6ba1; --s3: #9887ef;
+  }
+}
+/* Red is for failed, silent and delete only. Series take --s0 to --s3, in that order. */
+svg { font: 13px Barlow, "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+text { fill: var(--ink); }
+.soft { fill: var(--soft); }
+.small { font-size: 12px; }
+.strong { font-weight: 600; }
+.box { fill: var(--panel); stroke: var(--ink); stroke-width: 1.5; }
+.rule { stroke: var(--line); stroke-width: 1; fill: none; }
+.grid { stroke: var(--faint); stroke-width: 1; fill: none; }
+.flow { stroke: var(--flow); stroke-width: 1.5; fill: none; }
+.line { stroke-width: 2; fill: none; stroke-linejoin: round; stroke-linecap: round; }

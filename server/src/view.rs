@@ -17,6 +17,8 @@ pub struct Frame {
     pub live: (i64, i64),
     /// Reload every 30 s: something on this screen is still running.
     pub refresh: bool,
+    /// The screen has charts: offer the hover script.
+    pub hover: bool,
 }
 
 pub fn page(frame: &Frame, body: Markup) -> Markup {
@@ -30,6 +32,7 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                 link rel="icon" type="image/svg+xml" href="/favicon.svg";
                 link rel="stylesheet" href=(assets::CSS_HREF.as_str());
                 @if frame.refresh { meta http-equiv="refresh" content="30"; }
+                @if frame.hover { script src=(assets::HOVER_HREF.as_str()) defer {} }
             }
             body {
                 header.bar {
@@ -173,7 +176,10 @@ pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
             div.main {
                 div.head {
                     div.row {
-                        h1 { (e.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&e.name)) }
+                        div.ttl {
+                            h1 { (e.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&e.name)) }
+                            a href=(format!("/edit/p/{}/{}", e.project, e.name)) { "Edit" }
+                        }
                         (marks(c.runs as i64, c.running as i64, c.failed as i64, c.silent as i64))
                     }
                     @if let Some(note) = e.note.as_deref().filter(|n| !n.is_empty()) { p.soft { (note) } }
@@ -211,6 +217,12 @@ pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
                         summary { (c.runs) @if c.runs == 1 { " run" } @else { " runs" } ", one by one" }
                         (run_list(e))
                     }
+                    @if let Some(page) = e.page.as_deref().filter(|p| !p.is_empty()) {
+                        section.panel #page {
+                            header { h2 { "Page" } span { a href=(format!("/edit/p/{}/{}", e.project, e.name)) { "Edit" } } }
+                            div.md { (PreEscaped(crate::page::render(page, &format!("/files/p/{}/{}/", e.project, e.name)))) }
+                        }
+                    }
                 }
             }
             @if !e.variants.is_empty() {
@@ -242,6 +254,7 @@ pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
 fn table(e: &Experiment, ask: &Ask) -> Markup {
     let focus = e.focus;
     let has_base = e.variants.iter().any(|v| v.baseline);
+    let pick = has_base || e.variants.len() > 1;
     // The shared scale of the little plots: every row's mean and spread fits.
     let reach = |v: &Variant, sign: f64| {
         focus
@@ -292,7 +305,9 @@ fn table(e: &Experiment, ask: &Ask) -> Markup {
                     }
                 }
             }
-            div.scroll { table {
+            form.scroll method="post" action=(format!("/edit/p/{}/{}/baseline", e.project, e.name)) {
+                input type="hidden" name="back" value=(link(e, ask, &[]));
+                table {
                 thead { tr {
                     th.l { (sorter(e, ask, "variant", "variant")) }
                     @if let Some(split) = &e.split {
@@ -302,7 +317,7 @@ fn table(e: &Experiment, ask: &Ask) -> Markup {
                         @if let Some(f) = focus {
                             th.plot { div { span { (num(scale.0)) } span { (num(scale.1)) } } }
                             th.on { (sorter(e, ask, &e.columns[f].id, &with_unit(&e.columns[f].label, e.columns[f].unit.as_ref()))) }
-                            @if has_base { th { "vs baseline" } }
+                            @if pick { th { @if has_base { "vs baseline" } @else { "baseline" } } }
                         }
                         @for (place, i) in others.iter().enumerate() {
                             th.x.(format!("x{}", place + 1)) { (sorter(e, ask, &e.columns[*i].id, &with_unit(&e.columns[*i].label, e.columns[*i].unit.as_ref()))) }
@@ -321,7 +336,7 @@ fn table(e: &Experiment, ask: &Ask) -> Markup {
                             @if let Some(f) = focus {
                                 td.plot { (chart::whisker(v.cells[f].as_ref(), scale, base)) }
                                 td.on { (cell(v.cells[f].as_ref())) }
-                                @if has_base {
+                                @if pick {
                                     td.soft {
                                         @if v.baseline { "baseline" }
                                         @else if let Some(diff) = v.diffs.get(f).and_then(|d| d.as_ref()) {
@@ -329,7 +344,13 @@ fn table(e: &Experiment, ask: &Ask) -> Markup {
                                                 Some(p) => { span title=(signed(diff.value)) { (signed(if p.abs() >= 10.0 { p.round() } else { (p * 10.0).round() / 10.0 })) "%" } },
                                                 None => { (signed(diff.value)) },
                                             }
-                                        } @else { "–" }
+                                        } @else if has_base { "–" }
+                                        // One click: this row becomes the baseline, or the baseline is dropped.
+                                        button.base.on[v.baseline] name="baseline" value=(if v.baseline { "" } else { v.name.as_str() })
+                                            title=(if v.baseline { "No baseline" } else { "Use as the baseline" })
+                                            aria-label=(if v.baseline { "No baseline".to_string() } else { format!("Use {} as the baseline", v.name) }) {
+                                            (PreEscaped(r#"<svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><circle cx="5.5" cy="5.5" r="4.5"/></svg>"#))
+                                        }
                                     }
                                 }
                             }
@@ -598,8 +619,15 @@ pub fn run(run: &Value, around: &Around) -> Markup {
                     @if let Some(reason) = text(run, "reason") { div.cmd { (reason) } }
                     @if let Some(command) = text(run, "command") { div.cmd { (command) } }
                 }))
-                (panel("Note", "from the run", html! {
-                    @match text(run, "note") { Some(note) => { p.soft { (note) } }, None => { p.small { "No note." } } }
+                (panel("Note", "from the run or from you", html! {
+                    @match text(run, "note") { Some(note) => { p.soft.pre { (note) } }, None => { p.small { "No note." } } }
+                    form.acts method="post" action=(format!("/edit/r/{id}/aside")) {
+                        a href=(format!("/edit/r/{id}")) { "Edit" }
+                        @let aside = run["set_aside"] == true;
+                        button.link name="aside" value=(if aside { "0" } else { "1" }) title="A run set aside is shown and not counted" {
+                            @if aside { "Count it again" } @else { "Set aside" }
+                        }
+                    }
                 }))
             }
             div.col {
@@ -670,26 +698,7 @@ pub fn list(heading: &str, rows: &[Listed], with_project: bool) -> Markup {
                     pre { "import alsoran\n\nrun = alsoran.start(project=\"scratch\", experiment=\"first\")\nrun.log(1, loss=0.5)\nrun.finish()" }
                 }
             } @else {
-                section.panel.tight.rows {
-                    @for row in rows {
-                        a href=(format!("/p/{}/{}", row.project, row.name)) style=(if std::ptr::eq(row, &rows[0]) { "border-top:0" } else { "" }) {
-                            div {
-                                div.t { (row.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&row.name)) @if with_project { span { (row.project) } } }
-                                div.s {
-                                    @let conclusion = row.conclusion.as_deref().filter(|c| !c.is_empty());
-                                    @if conclusion.is_none() { span.open { "open" } }
-                                    @match (conclusion, row.note.as_deref().filter(|n| !n.is_empty())) {
-                                        (Some(conclusion), _) => { span { (conclusion) } },
-                                        (None, Some(note)) => { span.soft { (note) } },
-                                        _ => { span.soft { "No note, no conclusion yet." } },
-                                    }
-                                }
-                            }
-                            (marks(row.runs, row.running, row.failed, row.silent))
-                            span.ago { (row.quiet.map_or_else(String::new, ago)) }
-                        }
-                    }
-                }
+                section.panel.rows { div { (listed(rows, with_project)) } }
             }
         }
     }
@@ -701,9 +710,261 @@ pub fn missing_page() -> Markup {
         path: Vec::new(),
         live: (0, 0),
         refresh: false,
+        hover: false,
     };
     page(
         &frame,
         html! { main.list { h1 { "Nothing at this address" } p { a href="/" { "All experiments" } } } },
     )
+}
+
+fn title_or<'a>(title: Option<&'a String>, name: &'a str) -> &'a str {
+    title
+        .map(String::as_str)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(name)
+}
+
+fn listed(rows: &[Listed], with_project: bool) -> Markup {
+    html! {
+        div.cap { span { "title, then the conclusion or the note" } span {} span { "active" } }
+        @for row in rows {
+            a href=(format!("/p/{}/{}", row.project, row.name)) {
+                div {
+                    div.t { (title_or(row.title.as_ref(), &row.name)) @if with_project { span { (row.project) } } }
+                    div.s {
+                        @let conclusion = row.conclusion.as_deref().filter(|c| !c.is_empty());
+                        @if conclusion.is_none() { span.open { "open" } }
+                        @match (conclusion, row.note.as_deref().filter(|n| !n.is_empty())) {
+                            (Some(conclusion), _) => { span { (conclusion) } },
+                            (None, Some(note)) => { span.soft { (note) } },
+                            _ => { span.soft { "No note, no conclusion yet." } },
+                        }
+                    }
+                }
+                (marks(row.runs, row.running, row.failed, row.silent))
+                span.ago { (row.quiet.map_or_else(String::new, ago)) }
+            }
+        }
+    }
+}
+
+/// The board: what is running, what needs a look, what was learned lately.
+pub fn board(b: &crate::board::Board) -> Markup {
+    if b.projects.is_empty() {
+        return list("Experiments", &[], true);
+    }
+    html! {
+        main.board {
+            div {
+                @if !b.live.is_empty() {
+                    (panel("Running now", "reloads every 30 s", html! {
+                        div.live {
+                            @for l in &b.live {
+                                a href=(format!("/p/{}/{}", l.project, l.name)) {
+                                    div style="min-width:0" {
+                                        div.t { b { (title_or(l.title.as_ref(), &l.name)) } span.small { (l.project) } }
+                                        @if let Some(note) = l.note.as_deref().filter(|n| !n.is_empty()) { div.n { (note) } }
+                                        div.h {
+                                            @if !l.hosts.is_empty() { (l.hosts.join(", ")) " · " }
+                                            (duration(l.seconds)) " · last word " (ago(l.beat))
+                                            @if let Some(quiet) = l.quiet { " · " b { "one run last heard " (ago(quiet)) } }
+                                        }
+                                    }
+                                    div.sq {
+                                        div { @for m in &l.marks { (mark(m, 14)) } }
+                                        span.small {
+                                            @for (i, kind) in ["finished", "running", "silent", "failed"].iter().enumerate().filter(|(_, k)| l.marks.iter().any(|m| m == *k)) {
+                                                @if i > 0 && l.marks.iter().any(|m| m == "finished" || (i > 1 && m == "running")) { " · " }
+                                                (l.marks.iter().filter(|m| m == kind).count()) " " (kind)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                }
+                section.panel.rows {
+                    header { h2 { "Experiments" } span { "latest first" } }
+                    div { (listed(&b.experiments, true)) }
+                }
+            }
+            div {
+                @if !b.looks.is_empty() {
+                    (panel("Needs a look", "silent or failed", html! {
+                        div.looks {
+                            @for l in &b.looks {
+                                a href=(format!("/r/{}", l.id)) {
+                                    (mark(&l.status, 12))
+                                    div style="min-width:0" {
+                                        b { (l.variant) @if !l.label.is_empty() { " · " (l.label) } }
+                                        span { (l.project) " / " (l.experiment) @if let Some(host) = &l.host { " · " (host) } }
+                                        span.bad {
+                                            @if l.status == "silent" { "last heard " (ago(l.since)) }
+                                            @else { "failed " (ago(l.since)) @if let Some(reason) = l.reason.as_deref().filter(|r| !r.is_empty()) { ": " (reason) } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                }
+                (panel("Projects", "", html! {
+                    div.projects {
+                        @for p in &b.projects {
+                            a href=(format!("/p/{}", p.name)) {
+                                div.t { b { (title_or(p.title.as_ref(), &p.name)) } span { (p.quiet.map_or_else(String::new, ago)) } }
+                                span {
+                                    (p.experiments) @if p.experiments == 1 { " experiment" } @else { " experiments" }
+                                    " · " (p.runs) @if p.runs == 1 { " run" } @else { " runs" }
+                                    @if let Some(note) = p.note.as_deref().filter(|n| !n.is_empty()) { " · " (note) }
+                                }
+                            }
+                        }
+                    }
+                }))
+            }
+        }
+    }
+}
+
+/// A project: its note, its page, its experiments.
+pub fn project(p: &crate::board::Project) -> Markup {
+    let edit = format!("/edit/p/{}", p.name);
+    html! {
+        main.proj {
+            div.title {
+                div {
+                    h1 { (title_or(p.title.as_ref(), &p.name)) }
+                    @if let Some(note) = p.note.as_deref().filter(|n| !n.is_empty()) { span.soft { (note) } }
+                    a href=(edit) { "Edit" }
+                }
+                div.chips {
+                    span.chip { (p.experiments.len()) @if p.experiments.len() == 1 { " experiment" } @else { " experiments" } }
+                    span.chip { (p.runs) @if p.runs == 1 { " run" } @else { " runs" } }
+                }
+            }
+            section.panel.rows {
+                header { h2 { "Experiments" } span { "latest first" } }
+                @if p.experiments.is_empty() { p.empty { "No experiments yet." } } @else { div { (listed(&p.experiments, false)) } }
+            }
+            section.panel {
+                header { h2 { "Page" } span { a href=(edit) { "Edit" } } }
+                @match p.page.as_deref().filter(|page| !page.is_empty()) {
+                    Some(page) => { div.md { (PreEscaped(crate::page::render(page, &format!("/files/p/{}/", p.name)))) } },
+                    None => { p.small { "No page yet. A page holds what the project is for and what was learned." } },
+                }
+            }
+        }
+    }
+}
+
+/// One field of the editor.
+pub struct Field {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub limit: usize,
+    pub value: String,
+}
+
+/// The editor: one form for the words of a project, an experiment or a run. It never reloads.
+pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -> Markup {
+    html! {
+        main.list.edit {
+            h1 { "Edit " (what) }
+            @if let Some(words) = refused { p.refused { "Not saved: " (words) "." } }
+            form.panel method="post" {
+                @for f in fields {
+                    label {
+                        (f.label)
+                        @match f.name {
+                            "title" => { input name=(f.name) value=(f.value) maxlength=(f.limit); },
+                            "page" => { textarea.page name=(f.name) maxlength=(f.limit) rows="24" spellcheck="true" { (f.value) } },
+                            _ => { textarea name=(f.name) maxlength=(f.limit) rows=(if f.limit > 500 { 8 } else { 3 }) { (f.value) } },
+                        }
+                        span {
+                            "At most " (num(f.limit as f64)) " characters."
+                            @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file of this page, by name: ![caption](name.svg). HTML is shown as text." }
+                        }
+                    }
+                }
+                div.act { button.go { "Save" } a href=(back) { "Cancel" } }
+            }
+        }
+    }
+}
+
+/// An experiment as markdown, for a person's notes or an agent's context.
+pub fn markdown(e: &Experiment) -> String {
+    use std::fmt::Write;
+    let mut out = format!("# {}\n\n", title_or(e.title.as_ref(), &e.name));
+    let _ = writeln!(out, "Experiment `{}` of project `{}`.", e.name, e.project);
+    for (label, words) in [("Note", &e.note), ("Conclusion", &e.conclusion)] {
+        if let Some(words) = words.as_deref().filter(|w| !w.is_empty()) {
+            let _ = writeln!(out, "\n**{label}.** {words}");
+        }
+    }
+    let c = &e.counts;
+    let _ = writeln!(out, "\n{} runs: {} counted, {} running, {} failed, {} silent, {} replaced by a rerun, {} set aside.", c.runs, c.counted, c.running, c.failed, c.silent, c.replaced, c.aside);
+    if !e.variants.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nMean ± spread over repeats, finished runs only.{}\n",
+            e.baseline
+                .as_ref()
+                .map(|b| format!(" Baseline: {b}."))
+                .unwrap_or_default()
+        );
+        let _ = writeln!(
+            out,
+            "| variant | {} | n | time |",
+            e.columns
+                .iter()
+                .map(|c| with_unit(&c.label, c.unit.as_ref()))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+        let _ = writeln!(out, "|---|{}---|---|", "---|".repeat(e.columns.len()));
+        for v in &e.variants {
+            let cells: Vec<String> = v.cells.iter().map(|s| cell(s.as_ref())).collect();
+            let n = if v.counted == v.slots {
+                v.counted.to_string()
+            } else {
+                format!("{} of {}", v.counted, v.slots)
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {n} | {} |",
+                v.name.replace('|', "/"),
+                cells.join(" | "),
+                v.seconds.map_or_else(|| "–".into(), duration)
+            );
+        }
+    }
+    let d = &e.differs;
+    let list = |keys: &[String]| {
+        if keys.is_empty() {
+            "nothing".to_string()
+        } else {
+            keys.join(", ")
+        }
+    };
+    let _ = writeln!(
+        out,
+        "\nWhat differs between variants: {}. Inside a variant: {}. Commits: {}{}. Data: {}.",
+        list(&d.between),
+        list(&d.inside),
+        list(&d.commits),
+        if d.dirty > 0 {
+            format!(" ({} runs from a dirty tree)", d.dirty)
+        } else {
+            String::new()
+        },
+        list(&d.data)
+    );
+    if let Some(page) = e.page.as_deref().filter(|p| !p.is_empty()) {
+        let _ = write!(out, "\n---\n\n{page}\n");
+    }
+    out
 }

@@ -7,6 +7,7 @@ pub const VARIANT: usize = 80;
 pub const TITLE: usize = 80;
 pub const NOTE: usize = 280;
 pub const RUN_NOTE: usize = 2000;
+pub const PAGE: usize = 50_000;
 pub const REASON: usize = 200;
 pub const COMMAND: usize = 2000;
 pub const DATA_VERSION: usize = 80;

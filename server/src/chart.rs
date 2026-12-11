@@ -84,9 +84,14 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), named: b
         }
         if !line.points.is_empty() {
             let d: Vec<String> = line.points.iter().map(|p| at(p.0, p.1)).collect();
+            let name = line
+                .name
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;");
             let _ = write!(
                 svg,
-                r#"<path class="ln {}{dash}" d="M{}"/>"#,
+                r#"<path class="ln {}{dash}" data-n="{name}" d="M{}"/>"#,
                 line.class,
                 d.join(" ")
             );
@@ -109,7 +114,8 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), named: b
         .map(|e| e.0.name.as_str())
         .filter(|_| ends.len() > 1);
     html! {
-        div.chart {
+        // The ranges let the hover script turn a place on the plot back into values.
+        div.chart data-r=(format!("{x0} {x1} {y0} {y1}")) {
             (PreEscaped(format!(r#"<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="{}">{svg}</svg>"#, label.replace(['"', '<', '&'], " "))))
             @for mark in &y_marks {
                 span.yt style=(format!("top:{:.2}%", py(*mark))) { (num(*mark)) }
