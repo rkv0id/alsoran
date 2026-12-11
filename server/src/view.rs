@@ -88,7 +88,7 @@ fn marks(runs: i64, running: i64, failed: i64, silent: i64) -> Markup {
     }
 }
 
-fn swatch(colour: Option<usize>) -> Markup {
+pub(crate) fn swatch(colour: Option<usize>) -> Markup {
     let (class, dashed) = chart::class(colour);
     html! { i.sw.(class).dash[dashed] {} }
 }
@@ -117,8 +117,9 @@ fn enc(text: &str) -> String {
 }
 
 /// The experiment's address with its current choices, and some of them changed.
-fn link(e: &Experiment, ask: &Ask, change: &[(&str, Option<&str>)]) -> String {
-    let mut pairs = [
+/// The parts of an experiment's address that say what is shown.
+fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 5] {
+    [
         ("sort", (e.sort != "variant").then(|| e.sort.clone())),
         ("dir", e.down.then(|| "down".to_string())),
         (
@@ -129,7 +130,42 @@ fn link(e: &Experiment, ask: &Ask, change: &[(&str, Option<&str>)]) -> String {
         ),
         ("split", e.split.as_ref().map(|s| s.key.clone())),
         ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
-    ];
+    ]
+}
+
+/// A long list of choices as one drop-down instead of a wall of links. Choosing asks for the
+/// same screen with that one part changed; without scripts, a button does the asking.
+fn chooser(
+    e: &Experiment,
+    ask: &Ask,
+    part: &str,
+    drop: &[&str],
+    label: &str,
+    options: &[(String, String)],
+    on: Option<&str>,
+) -> Markup {
+    let chosen = on.filter(|on| options.iter().any(|(value, _)| value == on));
+    html! {
+        form.choose method="get" action=(format!("/p/{}/{}", e.project, e.name)) {
+            @for (name, value) in asked(e, ask) {
+                @if let Some(value) = value.filter(|_| name != part && !drop.contains(&name)) {
+                    input type="hidden" name=(name) value=(value);
+                }
+            }
+            select name=(part) aria-label=(label) onchange="this.form.submit()" {
+                @if chosen.is_none() { option value="" disabled selected hidden { (options.len()) " to choose from" } }
+                @for (value, words) in options { option value=(value) selected[chosen == Some(value.as_str())] { (words) } }
+            }
+            noscript { button.link { "Show" } }
+        }
+    }
+}
+
+/// More choices than this, and links give way to a drop-down.
+const LINKS: usize = 12;
+
+fn link(e: &Experiment, ask: &Ask, change: &[(&str, Option<&str>)]) -> String {
+    let mut pairs = asked(e, ask);
     for (name, value) in change {
         if let Some(pair) = pairs.iter_mut().find(|p| p.0 == *name) {
             pair.1 = value.map(str::to_string);
@@ -334,7 +370,13 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                 aside.side {
                     @if !e.curves.is_empty() {
                         (panel("Chart", "one curve at a time", html! {
-                            div.pick {
+                            @if e.curves.len() > LINKS {
+                                @let options: Vec<(String, String)> = e.curves.iter().map(|c| {
+                                    let by = c.x_label.as_deref().filter(|x| !x.is_empty()).map(|x| format!(" · by {x}")).unwrap_or_default();
+                                    (c.key.clone(), format!("{}{by}", with_unit(&c.key, c.unit.as_ref())))
+                                }).collect();
+                                (chooser(e, ask, "curve", &[], "Curve", &options, e.chart.as_ref().map(|c| c.key.as_str())))
+                            } @else { div.pick {
                                 @for curve in &e.curves {
                                     @let on = e.chart.as_ref().is_some_and(|c| c.key == curve.key);
                                     a.on[on] href=(link(e, ask, &[("curve", Some(&curve.key))])) {
@@ -342,7 +384,7 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                                         @if let Some(x) = curve.x_label.as_deref().filter(|x| !x.is_empty()) { span { "by " (x) } }
                                     }
                                 }
-                            }
+                            } }
                         }))
                     }
                     (panel("Runs", "variant × repeat", html! {
@@ -473,9 +515,14 @@ fn table(e: &Experiment, ask: &Ask) -> Markup {
                 // Columns a narrow screen hides stay within reach as links.
                 div.more.phone[others.len() <= 2].narrow[(3..=5).contains(&others.len())] {
                     span { @if e.split.is_some() { "showing" } @else { "sort by" } }
-                    @for column in &e.columns {
-                        @let on = focus.is_some_and(|f| e.columns[f].id == column.id);
-                        a.on[on] href=(link(e, ask, &[("sort", Some(&column.id)), ("dir", None)])) { (column.label) }
+                    @if e.columns.len() > LINKS {
+                        @let options: Vec<(String, String)> = e.columns.iter().map(|c| (c.id.clone(), c.label.clone())).collect();
+                        (chooser(e, ask, "sort", &["dir"], "Sort by", &options, focus.map(|f| e.columns[f].id.as_str())))
+                    } @else {
+                        @for column in &e.columns {
+                            @let on = focus.is_some_and(|f| e.columns[f].id == column.id);
+                            a.on[on] href=(link(e, ask, &[("sort", Some(&column.id)), ("dir", None)])) { (column.label) }
+                        }
                     }
                 }
             }
@@ -615,11 +662,12 @@ fn run_list(e: &Experiment) -> Markup {
         })
         .collect();
     html! {
+        form method="get" action="/compare" {
         div.scroll { table {
             thead { tr {
                 th.mk {} th.l { "run" } th.l { "repeat" }
                 @for (place, i) in columns.iter().enumerate() { th.x[place > 0] { (e.columns[*i].label) } }
-                th.when { "started" } th { "time" } th.l.x { "state" }
+                th.when { "started" } th { "time" } th.l.x { "state" } th.ck { "compare" }
             } }
             tbody {
                 @for run in runs { tr.dim[matches!(run.mark, "replaced" | "aside")] {
@@ -630,9 +678,12 @@ fn run_list(e: &Experiment) -> Markup {
                     td.when { (run.when.as_deref().unwrap_or("–")) }
                     td { (run.seconds.map_or_else(|| "–".into(), duration)) }
                     td.l.x { (mark_words(run.mark)) }
+                    td.ck { input type="checkbox" name="runs" value=(run.id) aria-label=(format!("Compare {} {}", run.variant, run.label)); }
                 } }
             }
         } }
+        div.act { span.soft { "up to 6, side by side" } button.link { "Compare the ticked runs" } }
+        }
     }
 }
 

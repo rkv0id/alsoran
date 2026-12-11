@@ -12,6 +12,7 @@ macro_rules! status_sql {
 pub mod assets;
 pub mod board;
 pub mod chart;
+pub mod compare;
 pub mod db;
 pub mod edit;
 pub mod files;
@@ -64,6 +65,8 @@ pub fn app(app: Arc<App>) -> Router {
         .route("/p/{project}", get(project))
         .route("/p/{project}/{experiment}", get(experiment))
         .route("/r/{file}", get(run))
+        .route("/compare", get(compare_screen))
+        .route("/compare.json", get(compare_json))
         .route("/edit/p/{project}", get(edit_project).post(save_project))
         .route(
             "/edit/p/{project}/{experiment}",
@@ -368,6 +371,64 @@ async fn run(State(app): Shared, Path(file): Path<String>, RawQuery(query): RawQ
         Ok(view::page(&frame, view::run(&found, &around, &files)).into_response())
     };
     shown(found.await)
+}
+
+async fn compare_screen(
+    State(app): Shared,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    shown(compared(&app, &pairs, false).await)
+}
+
+async fn compare_json(State(app): Shared, Query(pairs): Query<Vec<(String, String)>>) -> Response {
+    shown(compared(&app, &pairs, true).await)
+}
+
+/// Up to six runs side by side, from any experiments.
+async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<Response, Error> {
+    let ids = compare::ids(pairs);
+    let curve = pairs
+        .iter()
+        .find(|(name, _)| name == "curve")
+        .map(|(_, value)| value.as_str());
+    let path = vec![("compare".to_string(), String::new())];
+    if ids.is_empty() || ids.len() > compare::MOST {
+        let words = if ids.is_empty() {
+            "Tick the runs to compare in an experiment's run list"
+        } else {
+            "A comparison holds up to 6 runs"
+        };
+        if json {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": words})),
+            )
+                .into_response());
+        }
+        let frame = frame(app, "Compare", path, false, false).await?;
+        let body = view::page(&frame, compare::refused(words));
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, body).into_response());
+    }
+    let (mut runs, mut absent) = (Vec::new(), Vec::new());
+    for id in &ids {
+        match read::run_json(&app.db, id, true).await? {
+            Some(json) => runs.push(compare::Run {
+                json,
+                files: files_of(app, "r", &[id]).await?,
+            }),
+            None => absent.push(id.clone()),
+        }
+    }
+    if runs.is_empty() {
+        return Ok(missing());
+    }
+    let rows = compare::rows(&runs);
+    if json {
+        return Ok(Json(compare::answer(&runs, &rows, &absent)).into_response());
+    }
+    let live = runs.iter().any(|run| run.json["status"] == "running");
+    let frame = frame(app, "Compare", path, live, true).await?;
+    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve)).into_response())
 }
 
 // ---- the editor: one form for the words of a project, an experiment or a run

@@ -20,11 +20,12 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 4 of 7. The service takes lines and shows them as plain HTML: a board, projects,
-experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Titles,
-notes, conclusions and pages are written in the browser or over the API. Runs, experiments and
-projects hold files, kept in an S3 store. The Rust core and the Python wrapper write a run to a
-local file and send it in the background. Compare, storage and the minute pass come next.
+Step 5 of 7, first part. The service takes lines and shows them as plain HTML: a board, projects,
+experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Up to
+six ticked runs compare side by side at `/compare?runs=...`. Titles, notes, conclusions and pages
+are written in the browser or over the API. Runs, experiments and projects hold files, kept in
+an S3 store. The Rust core and the Python wrapper write a run to a local file and send it in the
+background. Storage, the trash and the minute pass come next.
 
 Not released yet: the crate, the wheel and the image come with the first version.
 
