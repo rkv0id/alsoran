@@ -1,7 +1,15 @@
 // Adds a readout under the pointer to the charts. Nothing depends on it: without this file
 // every screen reads the same.
 for (const chart of document.querySelectorAll(".chart[data-r]")) {
-  const [x0, x1, y0, y1] = chart.dataset.r.split(" ").map(Number);
+  // "x0 x1 y0 y1", and on a log axis "log" and how far down the values above zero reach.
+  const range = chart.dataset.r.split(" ");
+  const [x0, x1, y0, y1] = range.slice(0, 4).map(Number);
+  const log = range[4] === "log", above = Number(range[5] || 1000);
+  // A place down the plot, 0 to 1000, back into a value.
+  const value = (down) => {
+    if (!log) return write(y1 - (down / 1000) * (y1 - y0));
+    return down > above + 0.5 ? "≤ 0" : write(10 ** (y1 - (down / above) * (y1 - y0)));
+  };
   const lines = [...chart.querySelectorAll("path[data-n]")].map((path) => {
     const flat = path.getAttribute("d").slice(1).trim().split(/\s+/).map(Number);
     const points = [];
@@ -44,7 +52,7 @@ for (const chart of document.querySelectorAll(".chart[data-r]")) {
     tip.replaceChildren(make("div", "at", write(x0 + (snap / 1000) * (x1 - x0))));
     for (const { line, point } of rows) {
       const row = make("div", "row");
-      row.append(make("i", line.look), make("span", "", line.name), make("b", "", write(y1 - (point[1] / 1000) * (y1 - y0))));
+      row.append(make("i", line.look), make("span", "", line.name), make("b", "", value(point[1])));
       tip.append(row);
     }
     rule.style.left = snap / 10 + "%";

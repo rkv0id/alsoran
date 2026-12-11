@@ -26,6 +26,8 @@ pub struct Ask {
     pub split: Option<String>,
     /// Anything: show the run list open.
     pub runs: Option<String>,
+    /// The curves to draw on a log axis, separated by commas.
+    pub log: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

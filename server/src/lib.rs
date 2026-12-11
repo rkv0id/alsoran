@@ -37,7 +37,7 @@ pub mod stats;
 pub mod trash;
 pub mod view;
 
-use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, RawQuery, Request, State};
+use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -530,11 +530,21 @@ fn run_path(found: &Value, id: &str) -> (String, Vec<(String, String)>) {
     (label, path)
 }
 
-async fn run(State(app): Shared, Path(file): Path<String>, RawQuery(query): RawQuery) -> Response {
+async fn run(
+    State(app): Shared,
+    Path(file): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
     let (id, json) = file
         .strip_suffix(".json")
         .map_or((file.as_str(), false), |id| (id, true));
-    let with_points = !json || query.is_some_and(|q| q.split('&').any(|part| part == "points=1"));
+    let asked = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let with_points = !json || asked("points") == Some("1");
     let found = async {
         let Some(mut found) = read::run_json(&app.db, id, with_points).await? else {
             return Ok(missing());
@@ -554,7 +564,8 @@ async fn run(State(app): Shared, Path(file): Path<String>, RawQuery(query): RawQ
             files: &held,
             store: app.store.is_some(),
         };
-        Ok(view::page(&frame, view::run(&found, &around, &files)).into_response())
+        let logs = chart::logs(asked("log"));
+        Ok(view::page(&frame, view::run(&found, &around, &files, &logs)).into_response())
     };
     shown(found.await)
 }
@@ -614,7 +625,13 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
     }
     let live = runs.iter().any(|run| run.json["status"] == "running");
     let frame = frame(app, "Compare", path, live, true).await?;
-    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve)).into_response())
+    let logs = chart::logs(
+        pairs
+            .iter()
+            .find(|(name, _)| name == "log")
+            .map(|(_, value)| value.as_str()),
+    );
+    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve, &logs)).into_response())
 }
 
 // ---- the editor: one form for the words of a project, an experiment or a run

@@ -74,6 +74,7 @@ p { overflow-wrap: anywhere; min-width: 0; }
 .panel > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .panel h2 { font: 700 21px/1 var(--bc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel > header > span { color: var(--soft); font-size: 13px; white-space: nowrap; }
+.panel > header a.scale { font-weight: 600; }
 .kv { display: flex; flex-direction: column; font-size: 14px; }
 .kv > div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .kv > div > :first-child { color: var(--soft); white-space: nowrap; }

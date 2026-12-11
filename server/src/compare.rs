@@ -171,16 +171,20 @@ pub fn answer(runs: &[Run], rows: &Rows, missing: &[String]) -> Value {
     })
 }
 
-fn address(ids: &[&str], curve: Option<&str>) -> String {
+/// `log`: the address's `log` part, as it stands or switched.
+fn address(ids: &[&str], curve: Option<&str>, log: Option<&str>) -> String {
     let runs = ids
         .iter()
         .map(|id| crate::page::encode(id))
         .collect::<Vec<_>>()
         .join(",");
-    match curve {
-        Some(curve) => format!("/compare?runs={runs}&curve={}", crate::page::encode(curve)),
-        None => format!("/compare?runs={runs}"),
+    let mut address = format!("/compare?runs={runs}");
+    for (name, value) in [("curve", curve), ("log", log)] {
+        if let Some(value) = value {
+            address += &format!("&{name}={}", crate::page::encode(value));
+        }
     }
+    address
 }
 
 /// One run's curve as a line, thinned to what a chart can show. The last point always stays.
@@ -215,8 +219,17 @@ pub fn refused(words: &str) -> Markup {
     html! { main.cmp { div.title { div { h1 { "Compare" } } } p.refused { (words) "." } } }
 }
 
-pub fn view(runs: &[Run], rows: &Rows, missing: &[String], curve: Option<&str>) -> Markup {
+/// `logs`: the curves the address asks to see on a log axis.
+pub fn view(
+    runs: &[Run],
+    rows: &Rows,
+    missing: &[String],
+    curve: Option<&str>,
+    logs: &[String],
+) -> Markup {
     let ids: Vec<&str> = runs.iter().map(Run::id).collect();
+    let kept = chart::listed(logs);
+    let kept = kept.as_deref();
     let one_place = runs.iter().all(|run| run.place() == runs[0].place());
     let curve = curve
         .filter(|c| rows.curves.iter().any(|k| k == c))
@@ -233,6 +246,7 @@ pub fn view(runs: &[Run], rows: &Rows, missing: &[String], curve: Option<&str>) 
                     form.add method="get" action="/compare" {
                         input type="hidden" name="runs" value=(ids.join(","));
                         @if let Some(curve) = curve { input type="hidden" name="curve" value=(curve); }
+                        @if let Some(log) = kept { input type="hidden" name="log" value=(log); }
                         input name="runs" placeholder="a run id" aria-label="Add a run by its id" required;
                         button.link { "Add" }
                     }
@@ -250,7 +264,7 @@ pub fn view(runs: &[Run], rows: &Rows, missing: &[String], curve: Option<&str>) 
                                 span.red[matches!(run.json["status"].as_str(), Some("failed" | "silent"))] { (run.json["status"].as_str().unwrap_or("running")) }
                                 @if runs.len() > 1 {
                                     @let others: Vec<&str> = ids.iter().copied().filter(|id| *id != run.id()).collect();
-                                    " · " a href=(address(&others, curve)) title="Take this run out of the comparison" { "leave out" }
+                                    " · " a href=(address(&others, curve, kept)) title="Take this run out of the comparison" { "leave out" }
                                 }
                             }
                         }
@@ -277,20 +291,28 @@ pub fn view(runs: &[Run], rows: &Rows, missing: &[String], curve: Option<&str>) 
                     (!points.is_empty()).then(|| Line { name: run.label(), class, dashed, points, thin: Vec::new() })
                 }).collect();
                 @let span = |pick: fn(&(f64, f64, Option<f64>)) -> f64| lines.iter().flat_map(|l| l.points.iter()).map(pick).fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(v), a.1.max(v)));
+                @let log = logs.iter().any(|k| k == key);
                 section.panel {
-                    header { h2 { (key) } span.hint { "one line per run" } }
+                    header {
+                        h2 { (key) }
+                        span {
+                            (chart::scale_link(&address(&ids, Some(key), chart::switched(logs, key).as_deref()), log))
+                            span.hint { " · one line per run" }
+                        }
+                    }
                     @if rows.curves.len() > LINKS {
                         form.choose method="get" action="/compare" {
                             input type="hidden" name="runs" value=(ids.join(","));
+                            @if let Some(log) = kept { input type="hidden" name="log" value=(log); }
                             select name="curve" aria-label="Curve" onchange="this.form.submit()" {
                                 @for k in &rows.curves { option value=(k) selected[k == key] { (k) } }
                             }
                             noscript { button.link { "Show" } }
                         }
                     } @else if rows.curves.len() > 1 {
-                        div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k))) { (k) } } }
+                        div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k), kept)) { (k) } } }
                     }
-                    @if !lines.is_empty() { (chart::lines(key, &lines, span(|p| p.0), span(|p| p.1), false)) }
+                    @if !lines.is_empty() { (chart::lines(key, &lines, span(|p| p.0), span(|p| p.1), false, log)) }
                     div.legend { @for (at, run) in runs.iter().enumerate() { @if run.json["curves"][key].is_object() { span { (swatch(Some(at))) (run.label()) } } } }
                 }
             }
@@ -389,7 +411,7 @@ mod tests {
         assert_eq!(rows.numbers[2].1, [None, Some(3.0)]);
         assert_eq!(rows.curves, ["loss"]);
         assert_eq!(rows.pictures, [("fig.png".to_string(), vec![true, true])]);
-        let html = view(&runs, &rows, &["zz".to_string()], None).into_string();
+        let html = view(&runs, &rows, &["zz".to_string()], None, &[]).into_string();
         assert!(html.contains("Not found: zz.") && html.contains("/compare?runs=b&amp;curve=loss"));
         assert!(html.contains("src=\"/files/r/a/fig.png\"") && !html.contains("only-a.png"));
     }

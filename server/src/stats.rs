@@ -197,6 +197,66 @@ pub fn ticks(low: f64, high: f64, about: usize) -> (f64, f64, Vec<f64>) {
     (first, last, marks)
 }
 
+/// Marks for a log axis over positive values: the two ends as powers of ten, and the values to
+/// mark between them. Inside one decade the marks are plain round steps. Up to a few decades
+/// the ends sit on 1, 2 or 5 so the plot stays tight around the data, and the powers of ten
+/// between them are marked. Beyond that, ends and marks are powers of ten.
+pub fn log_ticks(low: f64, high: f64) -> (f64, f64, Vec<f64>) {
+    if !(low.is_finite() && high.is_finite() && low > 0.0 && high > 0.0) {
+        return (0.0, 1.0, vec![1.0, 10.0]);
+    }
+    let (low, high) = if high > low {
+        (low, high)
+    } else {
+        (low / 1.25, low * 1.25)
+    };
+    let decades = (high / low).log10();
+    if decades < 1.0 {
+        // Finer steps than a linear axis takes: on a log axis a wide first step is mostly empty.
+        let (first, last, marks) = ticks(low, high, 5);
+        let first = if first > 0.0 { first } else { low };
+        let marks = marks.into_iter().filter(|m| *m >= first).collect();
+        return (first.log10(), last.log10(), marks);
+    }
+    let tight = decades <= 2.5;
+    // Past eight decades a mark on every power of ten is too many.
+    let every = (decades / 8.0).ceil().max(1.0) as i32;
+    let (from, to) = (
+        low.log10().floor() as i32 - 1,
+        high.log10().ceil() as i32 + 1,
+    );
+    let powers: Vec<f64> = (from..=to)
+        .filter(|power| power.rem_euclid(every) == 0)
+        .map(|power| 10f64.powi(power))
+        .collect();
+    let ends: Vec<f64> = if tight {
+        (from..=to)
+            .flat_map(|power| [1.0, 2.0, 5.0].map(|m| m * 10f64.powi(power)))
+            .collect()
+    } else {
+        powers.clone()
+    };
+    // A hair of slack, so a value that is a mark up to rounding counts as on it.
+    let first = ends
+        .iter()
+        .copied()
+        .rfind(|m| *m <= low * (1.0 + 1e-9))
+        .unwrap_or(low);
+    let last = ends
+        .iter()
+        .copied()
+        .find(|m| *m >= high * (1.0 - 1e-9))
+        .unwrap_or(high);
+    let mut marks = vec![first];
+    marks.extend(
+        powers
+            .into_iter()
+            .filter(|m| *m > first * 1.5 && *m < last / 1.5),
+    );
+    marks.push(last);
+    (first.log10(), last.log10(), marks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +278,28 @@ mod tests {
             names,
             ["lookahead 2", "Lookahead 4", "lookahead 10", "no lookahead"]
         );
+    }
+
+    #[test]
+    fn a_log_axis_marks_decades_or_one_two_five() {
+        // Many decades: powers of ten only.
+        let (lo, hi, marks) = log_ticks(0.0004, 3.2);
+        assert_eq!((lo, hi), (-4.0, 1.0));
+        assert_eq!(marks.len(), 6);
+        // A few decades: the ends on 1, 2 or 5, the powers of ten marked between.
+        let (lo, hi, marks) = log_ticks(0.4, 37.0);
+        assert!((lo - 0.2f64.log10()).abs() < 1e-9 && (hi - 50f64.log10()).abs() < 1e-9);
+        assert_eq!(marks.len(), 4);
+        assert!((marks[1] - 1.0).abs() < 1e-9 && (marks[2] - 10.0).abs() < 1e-9);
+        // Inside one decade: round steps, as on a linear axis.
+        let (lo, hi, marks) = log_ticks(0.41, 0.58);
+        assert!((10f64.powf(lo) - 0.4).abs() < 1e-9 && (10f64.powf(hi) - 0.6).abs() < 1e-9);
+        assert_eq!(marks.len(), 5);
+        // One value, and nonsense: still an axis.
+        assert!(log_ticks(5.0, 5.0).2.iter().any(|m| (*m - 5.0).abs() < 1.5));
+        assert_eq!(log_ticks(-1.0, 0.0).2.len(), 2);
+        // Twenty decades stay readable.
+        assert!(log_ticks(1e-10, 1e10).2.len() <= 9);
     }
 
     #[test]

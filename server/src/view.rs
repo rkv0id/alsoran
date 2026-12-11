@@ -144,7 +144,7 @@ fn enc(text: &str) -> String {
 
 /// The experiment's address with its current choices, and some of them changed.
 /// The parts of an experiment's address that say what is shown.
-fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 5] {
+fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 6] {
     [
         ("sort", (e.sort != "variant").then(|| e.sort.clone())),
         ("dir", e.down.then(|| "down".to_string())),
@@ -156,6 +156,7 @@ fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 5] {
         ),
         ("split", e.split.as_ref().map(|s| s.key.clone())),
         ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
+        ("log", ask.log.clone().filter(|l| !l.is_empty())),
     ]
 }
 
@@ -368,15 +369,20 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                 } @else {
                     (table(e, ask))
                     @if let Some(chart) = &e.chart {
+                        @let logs = chart::logs(ask.log.as_deref());
+                        @let log = logs.contains(&chart.key);
                         section.panel {
                             header {
                                 h2 { (with_unit(&chart.key, chart.unit.as_ref())) }
-                                span.hint { "line: mean of the variant · band: spread over repeats" }
+                                span {
+                                    (chart::scale_link(&link(e, ask, &[("log", chart::switched(&logs, &chart.key).as_deref())]), log))
+                                    span.hint { " · line: mean of the variant · band: spread over repeats" }
+                                }
                             }
                             (chart::lines(&chart.key, &chart.series.iter().map(|s| {
                                 let (class, dashed) = chart::class(s.colour);
                                 Line { name: s.variant.clone(), class, dashed, points: s.points.clone(), thin: s.live.clone() }
-                            }).collect::<Vec<_>>(), chart.x, chart.y, true))
+                            }).collect::<Vec<_>>(), chart.x, chart.y, true, log))
                             div.legend {
                                 @for s in chart.series.iter().filter(|s| s.colour.is_some()) {
                                     span { (swatch(s.colour)) (s.variant) }
@@ -726,7 +732,8 @@ fn text<'a>(run: &'a Value, key: &str) -> Option<&'a str> {
     run[key].as_str().filter(|t| !t.is_empty())
 }
 
-pub fn run(run: &Value, around: &Around, files: &Files) -> Markup {
+/// `logs`: the curves the address asks to see on a log axis.
+pub fn run(run: &Value, around: &Around, files: &Files, logs: &[String]) -> Markup {
     let status = text(run, "status").unwrap_or("running");
     let repeat = model::words(Some(&run["repeat"]).filter(|r| !r.is_null()));
     let variant = text(run, "variant").unwrap_or("default");
@@ -853,8 +860,18 @@ pub fn run(run: &Value, around: &Around, files: &Files) -> Markup {
                         @if !points.is_empty() {
                             @let xs = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.0), a.1.max(p.0)));
                             @let ys = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.1), a.1.max(p.1)));
-                            (panel(&with_unit(key, meta.and_then(|m| m.unit.as_ref())), &meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty()).map(|x| format!("by {x}")).unwrap_or_default(),
-                                chart::lines(key, &[Line { name: "this run".into(), class: "c0", dashed: false, points, thin: Vec::new() }], xs, ys, false)))
+                            @let log = logs.contains(key);
+                            @let other = chart::switched(logs, key).map_or_else(|| format!("/r/{id}"), |list| format!("/r/{id}?log={}", enc(&list)));
+                            section.panel {
+                                header {
+                                    h2 { (with_unit(key, meta.and_then(|m| m.unit.as_ref()))) }
+                                    span {
+                                        (chart::scale_link(&other, log))
+                                        @if let Some(x) = meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty()) { span.hint { " · by " (x) } }
+                                    }
+                                }
+                                (chart::lines(key, &[Line { name: "this run".into(), class: "c0", dashed: false, points, thin: Vec::new() }], xs, ys, false, log))
+                            }
                         }
                     }
                 }

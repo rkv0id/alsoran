@@ -378,7 +378,15 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
     let run = read::run_json(&db, &id, true).await.unwrap().unwrap();
     let around = model::around(&db, "UTC", &id).await.unwrap().unwrap();
     assert_eq!(around.when, "1 Jan, 00:00 to 00:41");
-    let html = view::run(&run, &around, &view::Files::none()).into_string();
+    let html = view::run(&run, &around, &view::Files::none(), &[]).into_string();
+    // Linear unless the address asks: the switch is offered, the plot says nothing of logs.
+    assert!(html.contains(&format!("href=\"/r/{id}?log=loss\"")) && html.contains("log scale"));
+    assert!(!html.contains(" log "));
+    // Asked for: the plot says so for the hover readout, and the switch leads back.
+    let logged =
+        view::run(&run, &around, &view::Files::none(), &["loss".to_string()]).into_string();
+    assert!(logged.contains(" log 1000\"") && logged.contains("linear scale"));
+    assert!(logged.contains(&format!("href=\"/r/{id}\"")));
     for expected in [
         "&lt;script&gt;alert(1)&lt;/script&gt;",
         "seed 1",
