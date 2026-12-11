@@ -4,7 +4,7 @@ use alsoran_server::chart::View;
 use alsoran_server::db::Db;
 use alsoran_server::lines::apply_batch;
 use alsoran_server::model::{self, Ask};
-use alsoran_server::{read, view};
+use alsoran_server::{read, search, view};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -493,4 +493,118 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
         .is_empty());
     let (running, silent) = model::live(&db).await.unwrap();
     assert!(running >= 0 && silent >= 0);
+}
+
+#[tokio::test]
+async fn an_experiment_reads_as_a_search_over_the_settings_that_differ() {
+    let Some(db) = db().await else { return };
+    let p = unique("search");
+    // Six trials: the loss falls as the step size rises, whatever the optimiser. The seed
+    // tells repeats apart and the batch never changes: neither is a setting of the search.
+    let trials = [
+        (0.0001, "sgd", 0.9),
+        (0.001, "adam", 0.7),
+        (0.01, "sgd", 0.5),
+        (0.1, "adam", 0.4),
+        (0.5, "sgd", 0.3),
+        (1.0, "adam", 30.0),
+    ];
+    for (i, (step, name, loss)) in trials.iter().enumerate() {
+        let start = json!({"variant": "random", "repeat": {"seed": i}, "started": i as f64,
+            "config": {"step": step, "batch": 32, "seed": i, "optimizer": {"name": name}}});
+        let lines = vec![
+            json!({"t": "number", "key": "loss", "value": loss}),
+            json!({"t": "end", "status": "finished", "ended": i as f64 + 60.0}),
+        ];
+        send(&db, &p, start, lines).await;
+    }
+    // One more that failed: not a trial.
+    send(
+        &db,
+        &p,
+        json!({"variant": "random", "repeat": {"seed": 9}, "config": {"step": 2.0, "optimizer": {"name": "sgd"}}}),
+        vec![json!({"t": "end", "status": "failed"})],
+    )
+    .await;
+
+    let ask = Ask {
+        view: Some("search".into()),
+        ..Ask::default()
+    };
+    let e = load(&db, &p, Ask::default()).await;
+    // A run carries its settings that differ somewhere: the batch too, which the failed run
+    // did not say. Among the trials it is the same, so the search leaves it out.
+    let keys: Vec<&String> = e.runs[0].settings.keys().collect();
+    assert_eq!(keys, ["batch", "optimizer.name", "step"]);
+    assert_eq!(e.runs[0].settings["step"], json!(0.0001));
+
+    let found = search::read(&e, &ask).unwrap();
+    assert_eq!((found.trials.len(), found.high), (6, false));
+    // The setting of numbers first, on a log axis, with its rank correlation. By hand: the
+    // ranks 1 to 6 against 5 4 3 2 1 6, d² sums to 40, and 1 − 6·40/(6·35) is −1/7.
+    let step = &found.settings[0];
+    assert_eq!(
+        (step.key.as_str(), &step.scale),
+        ("step", &search::Scale::Log(0.0001, 1.0))
+    );
+    assert!((step.rho.unwrap() - -1.0 / 7.0).abs() < 1e-9);
+    let names = &found.settings[1];
+    assert_eq!(
+        names.scale,
+        search::Scale::Names(vec!["adam".into(), "sgd".into()])
+    );
+    assert_eq!(names.rho, None);
+    // The lowest is the best: the highest step of colour. The one far off is past the axis.
+    let best = found.trials.iter().max_by_key(|t| t.step).unwrap();
+    assert_eq!(best.value, 0.3);
+    assert!(found.range.1 < 30.0 && found.range.0 == 0.3);
+
+    // A kept range leaves the others out, and the result is a range like any other.
+    let kept = |keep: &str| {
+        let ask = Ask {
+            view: Some("search".into()),
+            keep: Some(keep.into()),
+            ..Ask::default()
+        };
+        let found = search::read(&e, &ask).unwrap();
+        found
+            .trials
+            .iter()
+            .filter(|t| t.kept)
+            .map(|t| t.value)
+            .collect::<Vec<f64>>()
+    };
+    assert_eq!(kept("step~0.001~0.1"), [0.7, 0.5, 0.4]);
+    assert_eq!(kept("step~0.001~0.1|optimizer.name~0~0"), [0.7, 0.4]);
+    assert_eq!(kept("=~0~0.45"), [0.4, 0.3]);
+    assert_eq!(kept("nope~0~1").len(), 6);
+
+    // The screen: the switch, a slice per setting, a dot per trial in each plot, a line per
+    // trial, and every trial in the list.
+    let html = view::experiment(&e, &ask, &view::Files::none()).into_string();
+    assert!(
+        html.contains(">variants</a>")
+            && html.contains("class=\"on\"")
+            && html.contains(">search</a>")
+    );
+    assert_eq!(html.matches("class=\"slice\"").count(), 2);
+    assert_eq!(html.matches("class=\"dt ").count(), 6 * 4);
+    assert_eq!(html.matches("class=\"pl ").count(), 6);
+    assert_eq!(html.matches(" data-name=\"random · seed ").count(), 6);
+    assert!(html.contains("ρ −0.14") && html.contains("6 trials"));
+    // The highest as the best turns the order of the list.
+    let high = Ask {
+        view: Some("search".into()),
+        best: Some("high".into()),
+        ..Ask::default()
+    };
+    let html = view::experiment(&e, &high, &view::Files::none()).into_string();
+    let (first, last) = (
+        html.find("<b>30</b>").unwrap(),
+        html.find("<b>0.3</b>").unwrap(),
+    );
+    assert!(first < last);
+    // Without the view asked for, the table of variants as before, and the way in.
+    let html = view::experiment(&e, &Ask::default(), &view::Files::none()).into_string();
+    assert!(!html.contains("class=\"slice\"") && html.contains("view=search"));
 }

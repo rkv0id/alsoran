@@ -150,6 +150,16 @@ fn asked(e: &Experiment, ask: &Ask) -> Vec<(&'static str, Option<String>)> {
     parts
 }
 
+/// The experiment can be read as a search: some setting differs between its runs.
+fn searchable(e: &Experiment) -> bool {
+    !e.columns.is_empty() && e.runs.iter().any(|run| !run.settings.is_empty())
+}
+
+/// The address asks for the search view, and there is one.
+fn searching(e: &Experiment, ask: &Ask) -> bool {
+    ask.view.as_deref() == Some("search") && searchable(e)
+}
+
 /// The parts that are the experiment screen's own: everything but how charts are drawn.
 fn own_parts(e: &Experiment, ask: &Ask) -> Vec<(&'static str, Option<String>)> {
     vec![
@@ -163,6 +173,15 @@ fn own_parts(e: &Experiment, ask: &Ask) -> Vec<(&'static str, Option<String>)> {
         ),
         ("split", e.split.as_ref().map(|s| s.key.clone())),
         ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
+        ("view", searching(e, ask).then(|| "search".to_string())),
+        (
+            "best",
+            ask.best
+                .clone()
+                .filter(|b| b == "high" && searching(e, ask)),
+        ),
+        ("pair", ask.pair.clone().filter(|_| searching(e, ask))),
+        ("keep", ask.keep.clone().filter(|_| searching(e, ask))),
     ]
 }
 
@@ -372,6 +391,12 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                             h1 { (e.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&e.name)) }
                             a href=(format!("/edit/p/{}/{}", e.project, e.name)) { "Edit" }
                         }
+                        @if searchable(e) {
+                            span.opts.ways {
+                                a.on[!searching(e, ask)] href=(link(e, ask, &[("view", None), ("runs", None)])) { "variants" }
+                                a.on[searching(e, ask)] href=(link(e, ask, &[("view", Some("search")), ("runs", None)])) { "search" }
+                            }
+                        }
                         (marks(c.runs as i64, c.running as i64, c.failed as i64, c.silent as i64))
                     }
                     @if let Some(note) = e.note.as_deref().filter(|n| !n.is_empty()) { p.soft { (note) } }
@@ -381,6 +406,11 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                 }
                 @if e.variants.is_empty() {
                     section.panel { p.empty { "No runs yet." } }
+                } @else if searching(e, ask) {
+                    @match crate::search::read(e, ask) {
+                        Some(search) => (crate::search::view(e, ask, &search, &|change| link(e, ask, change))),
+                        None => section.panel { p.empty { "No finished run has a result yet." } },
+                    }
                 } @else {
                     (table(e, ask))
                     @if let Some(chart) = &e.chart {
@@ -441,7 +471,7 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
             }
             @if !e.variants.is_empty() {
                 aside.side {
-                    @if !e.curves.is_empty() {
+                    @if !e.curves.is_empty() && !searching(e, ask) {
                         (panel("Chart", "one curve at a time", html! {
                             @if e.curves.len() > LINKS {
                                 @let options: Vec<(String, String)> = e.curves.iter().map(|c| {

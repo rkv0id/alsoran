@@ -39,8 +39,9 @@ pub struct Ask {
     pub latest: Option<String>,
     /// "search": the experiment as a search over its settings.
     pub view: Option<String>,
-    /// In the search view: the result, the two settings of the pair, and the kept ranges.
-    pub result: Option<String>,
+    /// In the search view: "high" when the highest result is the best, the two settings of
+    /// the pair, and the ranges kept.
+    pub best: Option<String>,
     pub pair: Option<String>,
     pub keep: Option<String>,
 }
@@ -115,6 +116,9 @@ pub struct RunRow {
     pub seconds: Option<f64>,
     /// The run's own value in each column.
     pub values: Vec<Option<f64>>,
+    /// Its settings that differ from another run's, flat: "model.width" = 128.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -556,6 +560,7 @@ pub async fn experiment(
             when: r.when.clone(),
             seconds: r.started.zip(r.ended).map(|(s, e)| e - s),
             values: columns.iter().map(|c| value(i, c)).collect(),
+            settings: BTreeMap::new(),
         });
     }
 
@@ -705,6 +710,24 @@ pub async fn experiment(
         )
     });
 
+    // Each run's settings that differ somewhere, as they were sent. What tells repeats
+    // apart is not a setting.
+    let differs = differs(&raws);
+    let varying: BTreeSet<&String> = differs
+        .between
+        .iter()
+        .chain(&differs.inside)
+        .filter(|key| !repeat_keys.contains(*key))
+        .collect();
+    if !varying.is_empty() {
+        for (run, raw) in runs.iter_mut().zip(&raws) {
+            if let Some(config) = &raw.config {
+                crate::search::leaves("", config, &mut run.settings, 0);
+                run.settings.retain(|key, _| varying.contains(key));
+            }
+        }
+    }
+
     Ok(Some(Experiment {
         project: project.to_string(),
         name: name.to_string(),
@@ -716,7 +739,7 @@ pub async fn experiment(
         sort,
         down,
         focus,
-        differs: differs(&raws),
+        differs,
         columns,
         variants,
         counts,

@@ -196,6 +196,54 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .foot .by { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
 .chart.held { cursor: ew-resize; }
 
+/* a search: dots and lines for trials, one colour for how good the result is */
+.ways { margin-left: auto; padding-top: 7px; font-size: 13px; }
+.q0 { --c: color-mix(in oklab, var(--flow) 26%, var(--panel)); } .q1 { --c: color-mix(in oklab, var(--flow) 37%, var(--panel)); }
+.q2 { --c: color-mix(in oklab, var(--flow) 48%, var(--panel)); } .q3 { --c: color-mix(in oklab, var(--flow) 60%, var(--panel)); }
+.q4 { --c: color-mix(in oklab, var(--flow) 73%, var(--panel)); } .q5 { --c: color-mix(in oklab, var(--flow) 86%, var(--panel)); }
+.q6 { --c: var(--flow); }
+.slices { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px 22px; }
+.slice .cap { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 13px; color: var(--soft); }
+.slice .cap b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slice .cap .rho { margin-left: auto; white-space: nowrap; }
+.sp { position: relative; margin: 2px 4px 22px 34px; height: 132px; }
+.sp.tall { height: 236px; }
+.sp svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.sp .g { stroke: var(--faint); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sp > span { position: absolute; font-size: 12px; line-height: 1; color: var(--soft); white-space: nowrap; }
+.sp .yt { right: 100%; margin-right: 6px; transform: translateY(-50%); }
+.sp .xt { top: 100%; margin-top: 7px; transform: translateX(-50%); max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+.sp::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; border-bottom: 1px solid var(--line); pointer-events: none; }
+.dt { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--c); transform: translate(-50%, -50%); cursor: pointer; }
+.dt.far { background: var(--panel); box-shadow: inset 0 0 0 1.5px var(--c); }
+.dt.out { opacity: .16; }
+.dt.hot { z-index: 1; width: 11px; height: 11px; opacity: 1; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); }
+.pl { fill: none; stroke: var(--c); stroke-width: 1; stroke-linejoin: round; vector-effect: non-scaling-stroke; cursor: pointer; opacity: .3; }
+.pl.q5 { opacity: .5; } .pl.q6 { opacity: .85; }
+.pl.out { stroke: var(--soft); opacity: .1; }
+.pl.hot { stroke: var(--ink); stroke-width: 2.5; opacity: 1; }
+.ln.best { stroke-width: 1.5; opacity: .8; }
+.sp.par { height: 300px; margin: 26px 0 8px; }
+.sp.par::after { display: none; }
+.sp .ax { stroke: var(--line); }
+.sp .keep { fill: none; stroke: var(--ink); stroke-width: 5; vector-effect: non-scaling-stroke; }
+.axis { position: absolute; top: 0; bottom: 0; width: 44px; margin-left: -22px; cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+.axis b { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 6px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.axis span { position: absolute; left: 28px; transform: translateY(-50%); font-size: 12px; line-height: 1; color: var(--soft); white-space: nowrap; background: var(--panel); padding: 1px 2px; pointer-events: none; }
+.axis .band { position: absolute; left: 18px; width: 8px; background: var(--ink); opacity: .35; pointer-events: none; }
+.ramp { gap: 2px !important; }
+.ramp .sw:first-of-type { margin-left: 5px; } .ramp .sw:last-of-type { margin-right: 5px; }
+.trials td { height: 30px; }
+.trials th { white-space: nowrap; }
+.trials .who { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 500; }
+.trials:not(.all) .rest { display: none; }
+.trials tr.hot td { background: var(--faint); }
+.stip { position: fixed; z-index: 9; display: none; pointer-events: none; background: var(--panel); border: 1px solid var(--line); padding: 6px 9px; font-size: 13px; line-height: 1.5; white-space: nowrap; box-shadow: 0 6px 18px rgb(0 0 0 / .18); }
+.stip b { display: block; font-weight: 600; }
+.stip div { display: flex; justify-content: space-between; gap: 14px; }
+.stip div span { color: var(--soft); }
+.stip div:first-of-type { font-weight: 600; }
+
 .chart .rule { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--soft); display: none; pointer-events: none; }
 .chart .tip { position: absolute; top: 0; z-index: 2; display: none; pointer-events: none; background: var(--panel); border: 1px solid var(--line); padding: 6px 9px; font-size: 13px; line-height: 1.5; white-space: nowrap; }
 .tip .at { color: var(--soft); }

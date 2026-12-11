@@ -33,6 +33,7 @@ pub mod model;
 pub mod page;
 pub mod pass;
 pub mod read;
+pub mod search;
 pub mod stats;
 pub mod trash;
 pub mod view;
@@ -496,7 +497,7 @@ async fn experiment(
             &title,
             path,
             found.counts.running > 0,
-            found.chart.is_some(),
+            found.chart.is_some() || found.runs.iter().any(|run| !run.settings.is_empty()),
         )
         .await?;
         let files = view::Files {

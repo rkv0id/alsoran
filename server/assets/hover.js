@@ -205,8 +205,104 @@ const listen = (chart) => {
   el.addEventListener("dblclick", () => go((ask) => { ask.delete("x"); ask.delete("by"); ask.delete("latest"); }));
 };
 
+// A search: the marks of one trial light up together on every plot and in the list, a
+// label says what it is, a click opens its run, and a drag along an axis of the parallel
+// lines keeps a range.
+const search = (root) => {
+  const panels = [...root.querySelectorAll(".search")].filter((panel) => !panel.dataset.wired);
+  if (!panels.length) return;
+  const rows = new Map([...document.querySelectorAll(".trials tr[data-i]")].map((row) => [row.dataset.i, row]));
+  const tip = document.querySelector(".stip") || document.body.appendChild(make("div", "stip"));
+  let hot = null;
+  const light = (i, event) => {
+    if (hot !== i) {
+      for (const el of document.querySelectorAll(".search .hot")) el.classList.remove("hot");
+      hot = i;
+      const row = i === null ? null : rows.get(i);
+      tip.replaceChildren();
+      if (row) {
+        for (const el of document.querySelectorAll(`.search [data-i="${i}"]`)) el.classList.add("hot");
+        tip.append(make("b", "", row.dataset.name));
+        for (const line of row.dataset.tip.split("\n")) {
+          const [name, value] = line.split("\t");
+          const pair = make("div");
+          pair.append(make("span", "", name), value);
+          tip.append(pair);
+        }
+      }
+      tip.style.display = row ? "block" : "none";
+    }
+    if (event && hot !== null) {
+      const box = tip.getBoundingClientRect();
+      const left = event.clientX + 16 + box.width > innerWidth ? event.clientX - 12 - box.width : event.clientX + 16;
+      tip.style.left = `${Math.max(4, left)}px`;
+      tip.style.top = `${Math.max(4, Math.min(innerHeight - box.height - 4, event.clientY + 14))}px`;
+    }
+  };
+  for (const panel of panels) {
+    panel.dataset.wired = "1";
+    panel.addEventListener("pointermove", (event) => {
+      const mark = event.target.closest("[data-i]");
+      light(mark && !event.target.closest("a") ? mark.dataset.i : null, event);
+    });
+    panel.addEventListener("pointerleave", () => light(null));
+    panel.addEventListener("click", (event) => {
+      const mark = event.target.closest(".dt, .pl");
+      const link = mark && rows.get(mark.dataset.i)?.querySelector("a");
+      if (link) location.assign(link.href);
+    });
+  }
+  const kept = () => (document.querySelector(".search[data-keep]")?.dataset.keep || "").split("|").filter(Boolean);
+  const keep = (parts) => go((ask) => { parts.length ? ask.set("keep", parts.join("|")) : ask.delete("keep"); });
+  for (const axis of root.querySelectorAll(".sp.par .axis")) {
+    const { k, scale } = axis.dataset, lo = Number(axis.dataset.lo), hi = Number(axis.dataset.hi);
+    // Where the pointer is along the axis, from 0 at its foot to 1 at its top.
+    const along = (event) => {
+      const box = axis.getBoundingClientRect();
+      return Math.min(1, Math.max(0, ((1 - (event.clientY - box.top) / box.height) * 100 - 4) / 92));
+    };
+    const at = (p) => (scale === "log" ? Math.exp(Math.log(lo) + p * (Math.log(hi) - Math.log(lo))) : lo + p * (hi - lo));
+    let from = null, band = null;
+    axis.addEventListener("pointerdown", (event) => {
+      if (event.button) return;
+      from = { p: along(event), y: event.clientY };
+      axis.setPointerCapture(event.pointerId);
+      band = axis.appendChild(make("i", "band"));
+      event.preventDefault();
+    });
+    axis.addEventListener("pointermove", (event) => {
+      if (!from) return;
+      const box = axis.getBoundingClientRect();
+      const a = Math.min(from.y, event.clientY) - box.top, b = Math.max(from.y, event.clientY) - box.top;
+      band.style.top = `${Math.max(0, a)}px`;
+      band.style.height = `${Math.min(box.height, b) - Math.max(0, a)}px`;
+    });
+    const end = (event) => {
+      if (!from) return;
+      const moved = Math.abs(event.clientY - from.y), to = along(event);
+      band.remove();
+      const start = from.p;
+      from = band = null;
+      const others = kept().filter((part) => part.split("~").slice(0, -2).join("~") !== k);
+      // A click on an axis that keeps a range lets it go.
+      if (moved < 4) { if (axis.dataset.off !== undefined) keep(others); return; }
+      let a = at(Math.min(start, to)), b = at(Math.max(start, to));
+      if (scale === "names") {
+        // The names whose columns the drag reached into.
+        [a, b] = [Math.max(0, Math.round(a)), Math.min(hi - 0.5, Math.round(b))];
+      } else {
+        [a, b] = [Number(a.toPrecision(4)), Number(b.toPrecision(4))];
+      }
+      keep([...others, `${k}~${a}~${b}`]);
+    };
+    axis.addEventListener("pointerup", end);
+    axis.addEventListener("pointercancel", () => { if (band) band.remove(); from = band = null; });
+  }
+};
+
 // Reads the charts under `root` and wires them. Called again when a screen swaps its panels.
 const wire = (root = document) => {
+  search(root);
   charts = charts.filter((chart) => chart.el.isConnected);
   for (const el of root.querySelectorAll(".chart[data-r]")) {
     if (charts.some((chart) => chart.el === el)) continue;
