@@ -25,7 +25,7 @@ pub fn facts(extra: Option<Value>) -> Facts {
         }),
         None => None,
     };
-    let command = std::env::args().collect::<Vec<_>>().join(" ");
+    let command = command(std::env::args());
     let host = read("/proc/sys/kernel/hostname").or_else(|| output("hostname", &[]));
 
     let mut env = Map::new();
@@ -93,6 +93,20 @@ pub fn diff(into: &std::path::Path) -> bool {
         let _ = std::fs::remove_file(into);
     }
     keep
+}
+
+/// The command as typed: the program by its name, without the folders it lives in, then
+/// its arguments. An interpreter's own path can be long and says nothing about the run.
+fn command(mut args: impl Iterator<Item = String>) -> String {
+    let program = args.next().unwrap_or_default();
+    let name = std::path::Path::new(&program)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or(program);
+    std::iter::once(name)
+        .chain(args)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn cpu() -> Option<String> {
@@ -180,5 +194,26 @@ fn run(program: &str, args: &[&str], want_output: bool) -> Option<(i32, String)>
                 return None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command;
+
+    #[test]
+    fn the_command_names_the_program_without_its_folders() {
+        let typed = |words: &[&str]| command(words.iter().map(|word| word.to_string()));
+        assert_eq!(
+            typed(&[
+                "/Library/Frameworks/Python.app/Contents/MacOS/Python",
+                "train.py",
+                "--data",
+                "/mnt/d"
+            ]),
+            "Python train.py --data /mnt/d"
+        );
+        assert_eq!(typed(&["python", "-"]), "python -");
+        assert_eq!(typed(&[]), "");
     }
 }
