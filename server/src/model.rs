@@ -28,6 +28,27 @@ pub struct Ask {
     pub runs: Option<String>,
     /// The curves to draw on a log axis, separated by commas.
     pub log: Option<String>,
+    /// "1" or "2": smoothed lines, and more so.
+    pub smooth: Option<String>,
+    /// A stretch of x to show, "from,to", and the x-axis it was picked on.
+    pub x: Option<String>,
+    pub by: Option<String>,
+}
+
+impl Ask {
+    /// What the address asks of the charts.
+    pub fn view(&self) -> crate::chart::View {
+        crate::chart::View::read(&|part| {
+            match part {
+                "log" => &self.log,
+                "smooth" => &self.smooth,
+                "x" => &self.x,
+                "by" => &self.by,
+                _ => &None,
+            }
+            .clone()
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -606,7 +627,8 @@ pub async fn experiment(
 
     let chart = charted.and_then(|key| {
         let meta = curves.iter().find(|c| c.key == key)?;
-        chart(&key, meta, &variants, &raws, &points, &counts_of)
+        let zoom = ask.view().range(meta.x_label.as_deref());
+        chart(&key, meta, &variants, &raws, &points, &counts_of, zoom)
     });
 
     Ok(Some(Experiment {
@@ -640,18 +662,25 @@ fn chart(
     raws: &[Raw],
     points: &Points,
     counts_of: &dyn Fn(usize) -> bool,
+    zoom: Option<(f64, f64)>,
 ) -> Option<Chart> {
     let shown = |i: usize| counts_of(i) || (raws[i].status == "running" && !raws[i].aside);
+    let inside = |x: f64| x.is_finite() && zoom.is_none_or(|(from, to)| x >= from && x <= to);
     let all_x = || {
         points
             .iter()
             .filter(|((run, k), _)| k == key && shown(*run))
             .flat_map(|(_, (xs, _))| xs.iter().copied())
-            .filter(|x| x.is_finite())
+            .filter(|x| inside(*x))
     };
-    let low = all_x().fold(f64::INFINITY, f64::min);
-    let high = all_x().fold(f64::NEG_INFINITY, f64::max);
-    if !low.is_finite() {
+    // Zoomed, the plot spans the stretch asked for, and the buckets divide that stretch.
+    let (low, high) = zoom.unwrap_or_else(|| {
+        (
+            all_x().fold(f64::INFINITY, f64::min),
+            all_x().fold(f64::NEG_INFINITY, f64::max),
+        )
+    });
+    if !low.is_finite() || all_x().next().is_none() {
         return None;
     }
     let width = (high - low).max(f64::MIN_POSITIVE);
@@ -662,7 +691,7 @@ fn chart(
             for (x, y) in xs
                 .iter()
                 .zip(ys)
-                .filter(|(x, y)| x.is_finite() && y.is_finite())
+                .filter(|(x, y)| inside(**x) && y.is_finite())
             {
                 let at = (((x - low) / width) * BUCKETS as f64) as usize;
                 let sum = &mut sums[at.min(BUCKETS - 1)];

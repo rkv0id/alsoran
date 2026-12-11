@@ -134,12 +134,13 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 @media (min-width: 1560px) { .x5 { display: table-cell; } }
 
 /* chart: the plot stretches, the words do not */
-.chart { position: relative; margin: 2px 4px 20px 34px; height: var(--h, 246px); }
+.chart { position: relative; margin: 2px 4px 20px 34px; height: var(--h, 246px); touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
 .chart svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .chart .g { stroke: var(--faint); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .ln { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .ln.dash { stroke-dasharray: 7 5; stroke-linecap: butt; }
 .ln.thin { stroke-width: 1; }
+.ln.raw { stroke-width: 1; opacity: .45; }
 .ln.cg { stroke-width: 1; opacity: .55; }
 .bd { fill: var(--c); opacity: .13; }
 .chart > span { position: absolute; font-size: 12px; line-height: 1; color: var(--soft); white-space: nowrap; }
@@ -159,6 +160,9 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .tip .at { color: var(--soft); }
 .tip .row { display: flex; align-items: center; gap: 6px; }
 .tip .row b { margin-left: auto; padding-left: 12px; font-weight: 600; }
+.tip .row .was { color: var(--soft); padding-left: 8px; }
+.chart .pick { position: absolute; top: 0; bottom: 0; background: var(--ink); opacity: .14; display: none; pointer-events: none; }
+.drawn { margin: 0; text-align: right; font-size: 13px; color: var(--soft); }
 
 /* side panels */
 .pick { display: flex; flex-direction: column; }

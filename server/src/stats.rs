@@ -106,6 +106,32 @@ pub fn num(value: f64) -> String {
     fixed(value, decimals(value))
 }
 
+/// The marks of an axis as words. Written as plainly as `num` does when that tells them
+/// apart; when marks are close together, with as many more figures as it takes.
+pub fn labels(marks: &[f64]) -> Vec<String> {
+    let distinct = |texts: &[String]| (1..texts.len()).all(|i| !texts[..i].contains(&texts[i]));
+    let plain: Vec<String> = marks.iter().map(|m| num(*m)).collect();
+    if distinct(&plain) {
+        return plain;
+    }
+    let small = marks.iter().all(|m| m.abs() < 0.001);
+    (1..=8)
+        .map(|places| {
+            marks
+                .iter()
+                .map(|m| {
+                    if small && *m != 0.0 {
+                        format!("{m:.places$e}").replace('-', "−")
+                    } else {
+                        fixed(*m, places)
+                    }
+                })
+                .collect::<Vec<String>>()
+        })
+        .find(|texts| distinct(texts))
+        .unwrap_or(plain)
+}
+
 /// "212 ± 9", "0.412 ± 0.011": the spread keeps two figures, one from 100 up, and the mean
 /// is written to the same decimals.
 pub fn plus_minus(stat: &Stat) -> String {
@@ -300,6 +326,18 @@ mod tests {
         assert_eq!(log_ticks(-1.0, 0.0).2.len(), 2);
         // Twenty decades stay readable.
         assert!(log_ticks(1e-10, 1e10).2.len() <= 9);
+    }
+
+    #[test]
+    fn marks_that_are_close_are_still_told_apart() {
+        assert_eq!(labels(&[0.0, 0.5, 1.0]), ["0", "0.5", "1"]);
+        assert_eq!(
+            labels(&[2.5e-4, 2.55e-4, 2.6e-4, 2.65e-4]),
+            ["2.50e−4", "2.55e−4", "2.60e−4", "2.65e−4"]
+        );
+        assert_eq!(labels(&[429.0, 429.5, 430.0]), ["429", "429.5", "430"]);
+        assert_eq!(labels(&[2431.2, 2431.4]), ["2,431.2", "2,431.4"]);
+        assert_eq!(labels(&[1e-4, 2e-4, 3e-4]), ["1.0e−4", "2.0e−4", "3.0e−4"]);
     }
 
     #[test]

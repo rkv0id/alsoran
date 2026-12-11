@@ -1,5 +1,6 @@
 //! What the screens work out, against a real Postgres. Set ALSORAN_TEST_DATABASE_URL to run.
 
+use alsoran_server::chart::View;
 use alsoran_server::db::Db;
 use alsoran_server::lines::apply_batch;
 use alsoran_server::model::{self, Ask};
@@ -277,6 +278,31 @@ async fn curves_are_read_by_their_summary_and_drawn_in_buckets() {
         thin.points.is_empty() && thin.live == [vec![(0.0, 90.0), (100.0, 80.0), (200.0, 70.0)]]
     );
     assert_eq!(e.counts.running, 1);
+
+    // Zoomed along this curve's x-axis: the chart spans the stretch asked for, its buckets
+    // divide that stretch, and nothing outside it is drawn.
+    let zoomed = |x: &str, by: &str| Ask {
+        x: Some(x.to_string()),
+        by: Some(by.to_string()),
+        ..Ask::default()
+    };
+    let near = load(&db, &p, zoomed("400,499", "steps")).await;
+    let chart = near.chart.as_ref().unwrap();
+    assert_eq!(chart.x, (400.0, 499.0));
+    let line = chart.series.iter().find(|s| s.variant == "a").unwrap();
+    assert_eq!(line.points.len(), 100);
+    assert!(line.points.iter().all(|p| (400.0..=499.0).contains(&p.0)));
+    assert!((line.points[0].1 - 61.0).abs() < 1e-9); // 100 - 400 / 10, plus half the lift
+    assert!(chart
+        .series
+        .iter()
+        .all(|s| s.live.iter().all(Vec::is_empty)));
+    // The table does not move with the zoom: it reads the whole curve.
+    let a = near.variants.iter().find(|v| v.name == "a").unwrap();
+    assert!((a.cells[0].unwrap().mean - 1.1).abs() < 1e-9);
+    // A zoom made along another x-axis leaves this chart whole.
+    let other = load(&db, &p, zoomed("400,499", "seconds")).await;
+    assert_eq!(other.chart.as_ref().unwrap().x, (0.0, 999.0));
 }
 
 #[tokio::test]
@@ -378,15 +404,37 @@ async fn the_screens_render_what_was_sent_and_nothing_else() {
     let run = read::run_json(&db, &id, true).await.unwrap().unwrap();
     let around = model::around(&db, "UTC", &id).await.unwrap().unwrap();
     assert_eq!(around.when, "1 Jan, 00:00 to 00:41");
-    let html = view::run(&run, &around, &view::Files::none(), &[]).into_string();
+    let html = view::run(&run, &around, &view::Files::none(), &View::default()).into_string();
     // Linear unless the address asks: the switch is offered, the plot says nothing of logs.
     assert!(html.contains(&format!("href=\"/r/{id}?log=loss\"")) && html.contains("log scale"));
     assert!(!html.contains(" log "));
     // Asked for: the plot says so for the hover readout, and the switch leads back.
-    let logged =
-        view::run(&run, &around, &view::Files::none(), &["loss".to_string()]).into_string();
+    let logged = view::run(
+        &run,
+        &around,
+        &view::Files::none(),
+        &View::default().switched("loss"),
+    )
+    .into_string();
     assert!(logged.contains(" log 1000\"") && logged.contains("linear scale"));
     assert!(logged.contains(&format!("href=\"/r/{id}\"")));
+    // Smoothed: the line as sent lies under it, and the link leads one step on.
+    let look = View::read(&|part| (part == "smooth").then(|| "1".to_string()));
+    let smooth = view::run(&run, &around, &view::Files::none(), &look).into_string();
+    assert!(smooth.contains("smoother") && smooth.contains(&format!("href=\"/r/{id}?smooth=2\"")));
+    // Zoomed past everything that was sent: the chart says so and the way out is offered.
+    let zoomed = |by: &'static str| {
+        View::read(&move |part| match part {
+            "x" => Some("5000,6000".to_string()),
+            "by" => Some(by.to_string()),
+            _ => None,
+        })
+    };
+    let far = view::run(&run, &around, &view::Files::none(), &zoomed("steps")).into_string();
+    assert!(far.contains("Nothing in this stretch.") && far.contains("zoom out"));
+    // A zoom made along another x-axis leaves this chart whole.
+    let other = view::run(&run, &around, &view::Files::none(), &zoomed("seconds")).into_string();
+    assert!(!other.contains("Nothing in this stretch.") && other.contains("zoom out"));
     for expected in [
         "&lt;script&gt;alert(1)&lt;/script&gt;",
         "seed 1",

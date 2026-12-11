@@ -144,7 +144,8 @@ fn enc(text: &str) -> String {
 
 /// The experiment's address with its current choices, and some of them changed.
 /// The parts of an experiment's address that say what is shown.
-fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 6] {
+fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 9] {
+    let [log, smooth, x, by] = ask.view().parts();
     [
         ("sort", (e.sort != "variant").then(|| e.sort.clone())),
         ("dir", e.down.then(|| "down".to_string())),
@@ -156,7 +157,10 @@ fn asked(e: &Experiment, ask: &Ask) -> [(&'static str, Option<String>); 6] {
         ),
         ("split", e.split.as_ref().map(|s| s.key.clone())),
         ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
-        ("log", ask.log.clone().filter(|l| !l.is_empty())),
+        log,
+        smooth,
+        x,
+        by,
     ]
 }
 
@@ -208,6 +212,16 @@ fn link(e: &Experiment, ask: &Ask, change: &[(&str, Option<&str>)]) -> String {
     } else {
         format!("{path}?{}", query.join("&"))
     }
+}
+
+/// The experiment's address with the charts drawn another way.
+fn relook(e: &Experiment, ask: &Ask, look: &chart::View) -> String {
+    let parts = look.parts();
+    let change: Vec<(&str, Option<&str>)> = parts
+        .iter()
+        .map(|(name, value)| (*name, value.as_deref()))
+        .collect();
+    link(e, ask, &change)
 }
 
 /// A column heading that sorts: smallest first, then largest first on a second press.
@@ -369,20 +383,32 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                 } @else {
                     (table(e, ask))
                     @if let Some(chart) = &e.chart {
-                        @let logs = chart::logs(ask.log.as_deref());
-                        @let log = logs.contains(&chart.key);
+                        @let look = ask.view();
+                        @let log = look.log(&chart.key);
+                        @let by = chart.x_label.as_deref().unwrap_or("");
                         section.panel {
                             header {
                                 h2 { (with_unit(&chart.key, chart.unit.as_ref())) }
                                 span {
-                                    (chart::scale_link(&link(e, ask, &[("log", chart::switched(&logs, &chart.key).as_deref())]), log))
+                                    (chart::scale_link(&relook(e, ask, &look.switched(&chart.key)), log))
+                                    " · " (chart::smooth_link(&relook(e, ask, &look.smoother()), look.smooth))
+                                    @if look.range(chart.x_label.as_deref()).is_some() { " · " (chart::whole_link(&relook(e, ask, &look.whole()))) }
                                     span.hint { " · line: mean of the variant · band: spread over repeats" }
                                 }
                             }
                             (chart::lines(&chart.key, &chart.series.iter().map(|s| {
                                 let (class, dashed) = chart::class(s.colour);
-                                Line { name: s.variant.clone(), class, dashed, points: s.points.clone(), thin: s.live.clone() }
-                            }).collect::<Vec<_>>(), chart.x, chart.y, true, log))
+                                // Smoothed, the mean moves and the spread around it stays as it was.
+                                let means: Vec<f64> = s.points.iter().map(|p| p.1).collect();
+                                let smooth = chart::smoothed(&means, look.smooth);
+                                Line {
+                                    name: s.variant.clone(), class, dashed,
+                                    points: s.points.iter().zip(&smooth).map(|(p, y)| (p.0, *y, p.2)).collect(),
+                                    thin: s.live.clone(),
+                                    range: Vec::new(),
+                                    raw: if look.smooth > 0 && s.points.len() >= 3 { s.points.iter().map(|p| (p.0, p.1)).collect() } else { Vec::new() },
+                                }
+                            }).collect::<Vec<_>>(), chart.x, chart.y, chart::Look { named: true, log, by }))
                             div.legend {
                                 @for s in chart.series.iter().filter(|s| s.colour.is_some()) {
                                     span { (swatch(s.colour)) (s.variant) }
@@ -732,8 +758,8 @@ fn text<'a>(run: &'a Value, key: &str) -> Option<&'a str> {
     run[key].as_str().filter(|t| !t.is_empty())
 }
 
-/// `logs`: the curves the address asks to see on a log axis.
-pub fn run(run: &Value, around: &Around, files: &Files, logs: &[String]) -> Markup {
+/// `look`: what the address asks of the charts.
+pub fn run(run: &Value, around: &Around, files: &Files, look: &chart::View) -> Markup {
     let status = text(run, "status").unwrap_or("running");
     let repeat = model::words(Some(&run["repeat"]).filter(|r| !r.is_null()));
     let variant = text(run, "variant").unwrap_or("default");
@@ -853,24 +879,35 @@ pub fn run(run: &Value, around: &Around, files: &Files, logs: &[String]) -> Mark
                         }
                     }
                 }
+                @let here = |look: &chart::View| { let query = look.query(); if query.is_empty() { format!("/r/{id}") } else { format!("/r/{id}?{query}") } };
+                @if !curves.is_empty() {
+                    // What changes every chart of the run at once.
+                    p.drawn {
+                        (chart::smooth_link(&here(&look.smoother()), look.smooth))
+                        @if look.zoom.is_some() { " · " (chart::whole_link(&here(&look.whole()))) }
+                        span.hint { " · drag across a chart to zoom" }
+                    }
+                }
                 div.two {
                     @for (key, curve) in curves.iter().take(12) {
                         @let meta = around.curves.iter().find(|c| c.key == *key);
-                        @let points: Vec<(f64, f64, Option<f64>)> = curve["xs"].as_array().into_iter().flatten().zip(curve["ys"].as_array().into_iter().flatten()).filter_map(|(x, y)| Some((x.as_f64()?, y.as_f64()?, None))).collect();
-                        @if !points.is_empty() {
-                            @let xs = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.0), a.1.max(p.0)));
-                            @let ys = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.1), a.1.max(p.1)));
-                            @let log = logs.contains(key);
-                            @let other = chart::switched(logs, key).map_or_else(|| format!("/r/{id}"), |list| format!("/r/{id}?log={}", enc(&list)));
-                            section.panel {
-                                header {
-                                    h2 { (with_unit(key, meta.and_then(|m| m.unit.as_ref()))) }
-                                    span {
-                                        (chart::scale_link(&other, log))
-                                        @if let Some(x) = meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty()) { span.hint { " · by " (x) } }
-                                    }
+                        @let by = meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty());
+                        @let floats = |field: &str| -> Vec<f64> { curve[field].as_array().into_iter().flatten().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect() };
+                        @let zoom = look.range(by);
+                        @let spots = chart::shape(&floats("xs"), &floats("ys"), &floats("lo"), &floats("hi"), zoom, chart::DRAWN);
+                        @let log = look.log(key);
+                        section.panel {
+                            header {
+                                h2 { (with_unit(key, meta.and_then(|m| m.unit.as_ref()))) }
+                                span {
+                                    (chart::scale_link(&here(&look.switched(key)), log))
+                                    @if let Some(x) = by { span.hint { " · by " (x) } }
                                 }
-                                (chart::lines(key, &[Line { name: "this run".into(), class: "c0", dashed: false, points, thin: Vec::new() }], xs, ys, false, log))
+                            }
+                            @if spots.is_empty() { p.small { "Nothing in this stretch." } } @else {
+                                @let line = Line::of("this run".into(), "c0", false, &spots, look.smooth);
+                                @let (xs, ys) = chart::span(std::slice::from_ref(&line));
+                                (chart::lines(key, std::slice::from_ref(&line), zoom.unwrap_or(xs), ys, chart::Look { named: false, log, by: by.unwrap_or("") }))
                             }
                         }
                     }

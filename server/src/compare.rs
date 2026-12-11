@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 
 /// The most runs one comparison holds.
 pub const MOST: usize = 6;
-/// The most points drawn for one run's curve.
-const DRAWN: usize = 400;
 /// More curves than this, and the links give way to a drop-down.
 const LINKS: usize = 12;
 
@@ -171,26 +169,28 @@ pub fn answer(runs: &[Run], rows: &Rows, missing: &[String]) -> Value {
     })
 }
 
-/// `log`: the address's `log` part, as it stands or switched.
-fn address(ids: &[&str], curve: Option<&str>, log: Option<&str>) -> String {
+/// The comparison's address: these runs, this curve, the charts drawn this way.
+fn address(ids: &[&str], curve: Option<&str>, look: &chart::View) -> String {
     let runs = ids
         .iter()
         .map(|id| crate::page::encode(id))
         .collect::<Vec<_>>()
         .join(",");
     let mut address = format!("/compare?runs={runs}");
-    for (name, value) in [("curve", curve), ("log", log)] {
-        if let Some(value) = value {
-            address += &format!("&{name}={}", crate::page::encode(value));
-        }
+    if let Some(curve) = curve {
+        address += &format!("&curve={}", crate::page::encode(curve));
+    }
+    let query = look.query();
+    if !query.is_empty() {
+        address += &format!("&{query}");
     }
     address
 }
 
-/// One run's curve as a line, thinned to what a chart can show. The last point always stays.
-fn drawn(run: &Run, key: &str) -> Vec<(f64, f64, Option<f64>)> {
+/// One run's curve as it is drawn: what was kept of it inside the zoom.
+fn drawn(run: &Run, key: &str, zoom: Option<(f64, f64)>) -> Vec<chart::Spot> {
     let curve = &run.json["curves"][key];
-    let numbers = |field: &str| -> Vec<f64> {
+    let floats = |field: &str| -> Vec<f64> {
         curve[field]
             .as_array()
             .into_iter()
@@ -198,20 +198,14 @@ fn drawn(run: &Run, key: &str) -> Vec<(f64, f64, Option<f64>)> {
             .map(|v| v.as_f64().unwrap_or(f64::NAN))
             .collect()
     };
-    let (xs, ys) = (numbers("xs"), numbers("ys"));
-    let all: Vec<(f64, f64, Option<f64>)> = xs
-        .into_iter()
-        .zip(ys)
-        .filter(|(x, y)| x.is_finite() && y.is_finite())
-        .map(|(x, y)| (x, y, None))
-        .collect();
-    let step = all.len().div_ceil(DRAWN).max(1);
-    let last = all.len().saturating_sub(1);
-    all.iter()
-        .enumerate()
-        .filter(|(i, _)| i % step == 0 || *i == last)
-        .map(|(_, point)| *point)
-        .collect()
+    chart::shape(
+        &floats("xs"),
+        &floats("ys"),
+        &floats("lo"),
+        &floats("hi"),
+        zoom,
+        chart::DRAWN,
+    )
 }
 
 /// The screen when the address names no run, or too many.
@@ -219,17 +213,17 @@ pub fn refused(words: &str) -> Markup {
     html! { main.cmp { div.title { div { h1 { "Compare" } } } p.refused { (words) "." } } }
 }
 
-/// `logs`: the curves the address asks to see on a log axis.
+/// `look`: what the address asks of the chart.
 pub fn view(
     runs: &[Run],
     rows: &Rows,
     missing: &[String],
     curve: Option<&str>,
-    logs: &[String],
+    look: &chart::View,
 ) -> Markup {
     let ids: Vec<&str> = runs.iter().map(Run::id).collect();
-    let kept = chart::listed(logs);
-    let kept = kept.as_deref();
+    // The x-axis of a curve is not known here, so a zoom holds for the curve it was made on.
+    let zoom = look.zoom.as_ref().map(|z| (z.0, z.1));
     let one_place = runs.iter().all(|run| run.place() == runs[0].place());
     let curve = curve
         .filter(|c| rows.curves.iter().any(|k| k == c))
@@ -246,7 +240,7 @@ pub fn view(
                     form.add method="get" action="/compare" {
                         input type="hidden" name="runs" value=(ids.join(","));
                         @if let Some(curve) = curve { input type="hidden" name="curve" value=(curve); }
-                        @if let Some(log) = kept { input type="hidden" name="log" value=(log); }
+                        @for (name, value) in look.parts() { @if let Some(value) = value { input type="hidden" name=(name) value=(value); } }
                         input name="runs" placeholder="a run id" aria-label="Add a run by its id" required;
                         button.link { "Add" }
                     }
@@ -264,7 +258,7 @@ pub fn view(
                                 span.red[matches!(run.json["status"].as_str(), Some("failed" | "silent"))] { (run.json["status"].as_str().unwrap_or("running")) }
                                 @if runs.len() > 1 {
                                     @let others: Vec<&str> = ids.iter().copied().filter(|id| *id != run.id()).collect();
-                                    " · " a href=(address(&others, curve, kept)) title="Take this run out of the comparison" { "leave out" }
+                                    " · " a href=(address(&others, curve, look)) title="Take this run out of the comparison" { "leave out" }
                                 }
                             }
                         }
@@ -286,33 +280,35 @@ pub fn view(
             } } }
             @if let Some(key) = curve {
                 @let lines: Vec<Line> = runs.iter().enumerate().filter_map(|(at, run)| {
-                    let points = drawn(run, key);
+                    let spots = drawn(run, key, zoom);
                     let (class, dashed) = chart::class(Some(at));
-                    (!points.is_empty()).then(|| Line { name: run.label(), class, dashed, points, thin: Vec::new() })
+                    (!spots.is_empty()).then(|| Line::of(run.label(), class, dashed, &spots, look.smooth))
                 }).collect();
-                @let span = |pick: fn(&(f64, f64, Option<f64>)) -> f64| lines.iter().flat_map(|l| l.points.iter()).map(pick).fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(v), a.1.max(v)));
-                @let log = logs.iter().any(|k| k == key);
+                @let (xs, ys) = chart::span(&lines);
+                @let log = look.log(key);
                 section.panel {
                     header {
                         h2 { (key) }
                         span {
-                            (chart::scale_link(&address(&ids, Some(key), chart::switched(logs, key).as_deref()), log))
+                            (chart::scale_link(&address(&ids, Some(key), &look.switched(key)), log))
+                            " · " (chart::smooth_link(&address(&ids, Some(key), &look.smoother()), look.smooth))
+                            @if zoom.is_some() { " · " (chart::whole_link(&address(&ids, Some(key), &look.whole()))) }
                             span.hint { " · one line per run" }
                         }
                     }
                     @if rows.curves.len() > LINKS {
                         form.choose method="get" action="/compare" {
                             input type="hidden" name="runs" value=(ids.join(","));
-                            @if let Some(log) = kept { input type="hidden" name="log" value=(log); }
+                            @for (name, value) in look.whole().parts() { @if let Some(value) = value { input type="hidden" name=(name) value=(value); } }
                             select name="curve" aria-label="Curve" onchange="this.form.submit()" {
                                 @for k in &rows.curves { option value=(k) selected[k == key] { (k) } }
                             }
                             noscript { button.link { "Show" } }
                         }
                     } @else if rows.curves.len() > 1 {
-                        div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k), kept)) { (k) } } }
+                        div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k), &look.whole())) { (k) } } }
                     }
-                    @if !lines.is_empty() { (chart::lines(key, &lines, span(|p| p.0), span(|p| p.1), false, log)) }
+                    @if lines.is_empty() { p.small { "Nothing in this stretch." } } @else { (chart::lines(key, &lines, zoom.unwrap_or(xs), ys, chart::Look { named: false, log, by: "" })) }
                     div.legend { @for (at, run) in runs.iter().enumerate() { @if run.json["curves"][key].is_object() { span { (swatch(Some(at))) (run.label()) } } } }
                 }
             }
@@ -411,7 +407,14 @@ mod tests {
         assert_eq!(rows.numbers[2].1, [None, Some(3.0)]);
         assert_eq!(rows.curves, ["loss"]);
         assert_eq!(rows.pictures, [("fig.png".to_string(), vec![true, true])]);
-        let html = view(&runs, &rows, &["zz".to_string()], None, &[]).into_string();
+        let html = view(
+            &runs,
+            &rows,
+            &["zz".to_string()],
+            None,
+            &chart::View::default(),
+        )
+        .into_string();
         assert!(html.contains("Not found: zz.") && html.contains("/compare?runs=b&amp;curve=loss"));
         assert!(html.contains("src=\"/files/r/a/fig.png\"") && !html.contains("only-a.png"));
     }

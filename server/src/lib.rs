@@ -564,8 +564,8 @@ async fn run(
             files: &held,
             store: app.store.is_some(),
         };
-        let logs = chart::logs(asked("log"));
-        Ok(view::page(&frame, view::run(&found, &around, &files, &logs)).into_response())
+        let look = chart::View::read(&|part| asked(part).map(str::to_string));
+        Ok(view::page(&frame, view::run(&found, &around, &files, &look)).into_response())
     };
     shown(found.await)
 }
@@ -625,13 +625,13 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
     }
     let live = runs.iter().any(|run| run.json["status"] == "running");
     let frame = frame(app, "Compare", path, live, true).await?;
-    let logs = chart::logs(
+    let look = chart::View::read(&|part| {
         pairs
             .iter()
-            .find(|(name, _)| name == "log")
-            .map(|(_, value)| value.as_str()),
-    );
-    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve, &logs)).into_response())
+            .find(|(name, _)| name == part)
+            .map(|(_, value)| value.clone())
+    });
+    Ok(view::page(&frame, compare::view(&runs, &rows, &absent, curve, &look)).into_response())
 }
 
 // ---- the editor: one form for the words of a project, an experiment or a run
