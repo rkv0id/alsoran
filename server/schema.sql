@@ -1,0 +1,96 @@
+-- alsoran schema. Applied at start; every statement is safe to repeat.
+
+create table if not exists project (
+    id bigserial primary key,
+    name text not null unique,
+    title text,
+    note text,
+    page text,
+    created timestamptz not null default now(),
+    deleted timestamptz
+);
+
+create table if not exists experiment (
+    id bigserial primary key,
+    project bigint not null references project,
+    name text not null,
+    title text,
+    note text,
+    conclusion text,
+    baseline text,
+    page text,
+    created timestamptz not null default now(),
+    deleted timestamptz,
+    unique (project, name)
+);
+
+create table if not exists metric (
+    experiment bigint not null references experiment,
+    key text not null,
+    kind text not null,
+    seq int not null,
+    unit text,
+    x_label text,
+    summary text not null default 'last',
+    read_at double precision[],
+    primary key (experiment, key)
+);
+
+create table if not exists run (
+    id text primary key,
+    experiment bigint not null references experiment,
+    variant text not null default 'default',
+    repeat jsonb,
+    status text not null,
+    reason text,
+    started timestamptz not null default now(),
+    ended timestamptz,
+    last_seen timestamptz not null default now(),
+    next_line bigint not null default 0,
+    host text,
+    env jsonb,
+    commit_id text,
+    dirty boolean,
+    command text,
+    data_version text,
+    config jsonb,
+    config_hash text,
+    note text,
+    set_aside boolean not null default false,
+    refused int not null default 0,
+    silent_after int,
+    beats boolean not null default true,
+    deleted timestamptz
+);
+
+create index if not exists run_experiment on run (experiment);
+create index if not exists run_live on run (status) where status in ('running', 'silent');
+
+create table if not exists number (
+    run text not null references run on delete cascade,
+    key text not null,
+    value double precision not null,
+    primary key (run, key)
+);
+
+create table if not exists curve (
+    run text not null references run on delete cascade,
+    key text not null,
+    n int not null default 0,
+    stride int not null default 1,
+    seen bigint not null default 0,
+    vlast double precision,
+    vmin double precision,
+    vmax double precision,
+    primary key (run, key)
+);
+
+create table if not exists chunk (
+    run text not null,
+    key text not null,
+    no int not null,
+    xs double precision[] not null,
+    ys double precision[] not null,
+    primary key (run, key, no),
+    foreign key (run, key) references curve on delete cascade
+);
