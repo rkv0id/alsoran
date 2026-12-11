@@ -102,9 +102,18 @@ async fn main() {
         }
     });
     axum::serve(listener, alsoran_server::app(app))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(stop())
         .await
         .expect("server");
+}
+
+/// Ends on Ctrl-C or on the stop signal that Docker and Kubernetes send. As the first process
+/// of a container alsoran gets no default handling, so without this it would be killed late.
+async fn stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut asked = signal(SignalKind::terminate()).expect("the stop signal");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = asked.recv() => {}
+    }
 }
