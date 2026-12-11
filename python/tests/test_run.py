@@ -156,17 +156,18 @@ def test_commit_and_dirty_are_recorded(tmp_path):
     _, run_id, _ = script(spool, "run.file('fig.svg'); run.file('fig.svg', name='figures/again.svg')", cwd=repo)
     got = read(run_id)
     assert got["dirty"] is True
-    if got["files"] or files_on():
+    if got["files"] or files_on(run_id):
         # A dirty tree sends what differs from the commit, beside the files the run names.
         assert [f["path"] for f in got["files"]] == ["diff.patch", "fig.svg", "figures/again.svg"]
         with urllib.request.urlopen(f"{URL}/files/r/{run_id}/diff.patch") as answer:
             assert b"+x = 2" in answer.read()
 
 
-def files_on():
-    """True when the tracker under test has a file store."""
+def files_on(run_id):
+    """True when the tracker under test has a file store: it then takes a file for this run."""
+    probe = urllib.request.Request(f"{URL}/files/r/{run_id}/probe.txt", b"x", method="PUT")
     try:
-        urllib.request.urlopen(f"{URL}/files/r/nobody/x")
+        urllib.request.urlopen(probe)
     except urllib.error.HTTPError as error:
         return error.code != 503
     return True
