@@ -470,3 +470,75 @@ fn a_run_links_to_grafana_by_host_and_time_window() {
         Some("https://g/d/heavy?from=0&to=91000")
     );
 }
+
+#[tokio::test]
+async fn a_chart_named_by_hand_stays_until_it_is_cleared() {
+    let Some(db) = db().await else { return };
+    let p = unique("charts");
+    let curves = |chart: &str| {
+        vec![
+            json!({"t": "metric", "key": "loss", "chart": chart}),
+            json!({"t": "metric", "key": "step size"}),
+            json!({"t": "point", "key": "loss", "x": 1, "y": 2.0}),
+            json!({"t": "point", "key": "step size", "x": 1, "y": 0.1}),
+            json!({"t": "end", "status": "finished"}),
+        ]
+    };
+    send(&db, &p, json!({"variant": "a"}), curves("losses")).await;
+    let charted = || async { edit::charted(&db, &p, "exp").await.unwrap() };
+    let pair = |loss: Option<&str>, step: Option<&str>| {
+        vec![
+            ("loss".to_string(), loss.map(str::to_string)),
+            ("step size".to_string(), step.map(str::to_string)),
+        ]
+    };
+    // As the run declared it.
+    assert_eq!(charted().await, pair(Some("losses"), None));
+
+    // Named by hand: both curves in one chart, and a later run's word does not move it.
+    let change = body(json!({"charts": {"loss": "training", "step size": " training "}}));
+    assert_eq!(
+        edit::experiment(&db, &p, "exp", &change).await.unwrap(),
+        Outcome::Done
+    );
+    send(&db, &p, json!({"variant": "b"}), curves("losses")).await;
+    assert_eq!(charted().await, pair(Some("training"), Some("training")));
+    let e = model::experiment(&db, "UTC", &p, "exp", &Ask::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(e
+        .curves
+        .iter()
+        .all(|c| c.chart.as_deref() == Some("training")));
+
+    // Cleared: the choice goes back to the runs, and the next one makes it.
+    let clear = body(json!({"charts": {"loss": null, "step size": ""}}));
+    assert_eq!(
+        edit::experiment(&db, &p, "exp", &clear).await.unwrap(),
+        Outcome::Done
+    );
+    assert_eq!(charted().await, pair(None, None));
+    send(&db, &p, json!({"variant": "c"}), curves("losses")).await;
+    assert_eq!(charted().await, pair(Some("losses"), None));
+
+    // What cannot be: a curve nobody sent, a chart that is not a name, a name too long.
+    for (wrong, words) in [
+        (
+            json!({"charts": {"nope": "x"}}),
+            "no curve of this experiment",
+        ),
+        (json!({"charts": {"loss": 3}}), "must be a name or null"),
+        (json!({"charts": ["loss"]}), "charts is a set"),
+        (
+            json!({"charts": {"loss": "x".repeat(101)}}),
+            "the limit is 100",
+        ),
+    ] {
+        let outcome = edit::experiment(&db, &p, "exp", &body(wrong))
+            .await
+            .unwrap();
+        assert!(refused(outcome).contains(words), "{words}");
+    }
+    assert_eq!(charted().await, pair(Some("losses"), None));
+}

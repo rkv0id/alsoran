@@ -35,6 +35,8 @@ create table if not exists metric (
     read_at double precision[],
     -- The chart this metric is drawn in. Null: a chart of its own.
     chart text,
+    -- A person named the chart: what a run declares no longer moves it.
+    chart_set boolean not null default false,
     primary key (experiment, key)
 );
 
@@ -194,7 +196,7 @@ begin
     end if;
     if not exists (select 1 from information_schema.columns
                    where table_schema = current_schema() and table_name = 'metric' and column_name = 'chart') then
-        alter table metric add column chart text;
+        alter table metric add column chart text, add column chart_set boolean not null default false;
     end if;
 end $$;
 create table if not exists told (

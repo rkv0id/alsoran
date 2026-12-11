@@ -72,6 +72,53 @@ fn name(body: &Body) -> Result<Option<String>, String> {
     }
 }
 
+/// The chart each named curve is drawn in: `{"loss": "losses", "step size": null}`.
+fn charts(body: &Body) -> Result<Vec<(String, Option<String>)>, String> {
+    let Some(value) = body.get("charts") else {
+        return Ok(Vec::new());
+    };
+    let Value::Object(named) = value else {
+        return Err("charts is a set of curve names, each with a chart's name or null".into());
+    };
+    named
+        .iter()
+        .map(|(key, chart)| match chart {
+            Value::Null => Ok((key.clone(), None)),
+            Value::String(name) => {
+                let name = name.trim();
+                let count = name.chars().count();
+                if count > L::KEY {
+                    return Err(format!(
+                        "a chart's name is {count} characters; the limit is {}",
+                        L::KEY
+                    ));
+                }
+                Ok((key.clone(), (!name.is_empty()).then(|| name.to_string())))
+            }
+            _ => Err(format!("the chart of \"{key}\" must be a name or null")),
+        })
+        .collect()
+}
+
+/// The curves of an experiment and the chart each is drawn in, in the order they came.
+pub async fn charted(
+    db: &Db,
+    project: &str,
+    experiment: &str,
+) -> Result<Vec<(String, Option<String>)>, Error> {
+    let mut guard = db.reader().await?;
+    let conn = guard.as_mut().expect("connected");
+    let rows = Q::new(&conn.client, &mut conn.cache)
+        .query(
+            "select m.key, m.chart from metric m join experiment e on e.id = m.experiment \
+             join project p on p.id = e.project where p.name = $1 and e.name = $2 \
+             and e.deleted is null and p.deleted is null and m.kind = 'curve' order by m.seq",
+            &[&project, &experiment],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
 fn set(field: &Field) -> (bool, Option<&str>) {
     (
         field.is_some(),
@@ -127,8 +174,17 @@ pub async fn experiment(
 ) -> Result<Outcome, Error> {
     check!(only(
         body,
-        &["title", "note", "conclusion", "page", "baseline", "name"]
+        &[
+            "title",
+            "note",
+            "conclusion",
+            "page",
+            "baseline",
+            "name",
+            "charts"
+        ]
     ));
+    let charts = check!(charts(body));
     let title = check!(text(body, "title", L::TITLE));
     let note = check!(text(body, "note", L::NOTE));
     let conclusion = check!(text(body, "conclusion", L::NOTE));
@@ -183,6 +239,21 @@ pub async fn experiment(
         .await;
     match done {
         Ok(_) => {
+            // A chart named here stays, whatever later runs declare. Cleared, the runs decide.
+            for (key, chart) in &charts {
+                let found = q
+                    .execute(
+                        "update metric set chart = $3::text, chart_set = $3::text is not null \
+                         where experiment = $1 and key = $2 and kind in ('curve', 'declared')",
+                        &[&id, key, chart],
+                    )
+                    .await?;
+                if found == 0 {
+                    return Ok(Outcome::Refused(format!(
+                        "no curve of this experiment is called \"{key}\""
+                    )));
+                }
+            }
             tx.commit().await?;
             Ok(Outcome::Done)
         }
@@ -281,9 +352,10 @@ async fn moved(q: &mut Tx<'_, '_>, id: &str, from: i64, target: &str) -> Result<
         return Ok(());
     }
     q.execute(
-        "insert into metric (experiment, key, kind, seq, unit, x_label, summary, read_at) \
+        "insert into metric (experiment, key, kind, seq, unit, x_label, summary, read_at, chart, chart_set) \
          select $2, m.key, m.kind, (select count(*)::int from metric where experiment = $2) + \
-         row_number() over (order by m.seq)::int - 1, m.unit, m.x_label, m.summary, m.read_at \
+         row_number() over (order by m.seq)::int - 1, m.unit, m.x_label, m.summary, m.read_at, \
+         m.chart, m.chart_set \
          from metric m where m.experiment = $1 and (exists (select 1 from number n where n.run = $3 and n.key = m.key) \
          or exists (select 1 from curve c where c.run = $3 and c.key = m.key)) \
          on conflict (experiment, key) do nothing",

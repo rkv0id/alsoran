@@ -1273,7 +1273,20 @@ pub struct Field {
 }
 
 /// The editor: one form for the words of a project, an experiment or a run. It never reloads.
-pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -> Markup {
+pub fn editor(
+    what: &str,
+    back: &str,
+    fields: &[Field],
+    charts: &[(String, String)],
+    refused: Option<&str>,
+) -> Markup {
+    let mut named: Vec<&str> = charts
+        .iter()
+        .map(|c| c.1.as_str())
+        .filter(|c| !c.is_empty())
+        .collect();
+    named.sort_unstable();
+    named.dedup();
     html! {
         main.list.edit {
             h1 { "Edit " (what) }
@@ -1295,6 +1308,18 @@ pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -
                                 @else { " Plain words, as lists show them. Links and figures go on the page." }
                             }
                         }
+                    }
+                }
+                @if !charts.is_empty() {
+                    fieldset.charts {
+                        legend { "Charts" }
+                        span { "Curves that name the same chart are drawn together on a run's screen. Empty: wherever the run puts it." }
+                        div {
+                            @for (key, chart) in charts {
+                                label { span { (key) } input name=(format!("chart:{key}")) value=(chart) maxlength=(crate::limits::KEY) list="charts" placeholder="its own chart" autocomplete="off"; }
+                            }
+                        }
+                        datalist id="charts" { @for name in &named { option value=(name) {} } }
                     }
                 }
                 div.act { button.go { "Save" } a href=(back) { "Cancel" } }

@@ -371,7 +371,8 @@ async fn declare(q: &mut Tx<'_, '_>, st: &mut St, m: MetricDecl) -> Result<(), E
     q.execute(
         "update metric set unit = coalesce($3, unit), x_label = coalesce($4, x_label), \
          summary = coalesce($5, summary), read_at = coalesce($6, read_at), \
-         chart = coalesce($7, chart) where experiment = $1 and key = $2",
+         chart = case when chart_set then chart else coalesce($7, chart) end \
+         where experiment = $1 and key = $2",
         &[&st.exp, &key, &unit, &x_label, &summary, &m.read_at, &chart],
     )
     .await?;

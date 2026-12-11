@@ -694,6 +694,7 @@ async fn editor(
     back: &str,
     path: Vec<(String, String)>,
     fields: Vec<Field>,
+    charts: &[(String, String)],
     refused: Option<String>,
 ) -> Result<Response, Error> {
     let mut path = path;
@@ -704,7 +705,7 @@ async fn editor(
     } else {
         StatusCode::OK
     };
-    let body = view::editor(what, back, &fields, refused.as_deref());
+    let body = view::editor(what, back, &fields, charts, refused.as_deref());
     Ok((status, view::page(&frame, body)).into_response())
 }
 
@@ -735,6 +736,7 @@ async fn project_editor(
         &back,
         path,
         filled(&PROJECT_FIELDS, &stored, form),
+        &[],
         refused,
     )
     .await
@@ -774,6 +776,15 @@ async fn experiment_editor(
         return Ok(missing());
     };
     let stored = json!({"title": found.title, "note": found.note, "conclusion": found.conclusion, "page": found.page});
+    // Each curve's chart: what the form sent if there is one, else what is stored.
+    let charts: Vec<(String, String)> = edit::charted(&app.db, project, name)
+        .await?
+        .into_iter()
+        .map(|(key, chart)| {
+            let typed = form.and_then(|form| form.get(&format!("chart:{key}")).cloned());
+            (key, typed.or(chart).unwrap_or_default())
+        })
+        .collect();
     let back = format!("/p/{project}/{name}");
     let path = vec![
         (project.to_string(), format!("/p/{project}")),
@@ -785,6 +796,7 @@ async fn experiment_editor(
         &back,
         path,
         filled(&EXPERIMENT_FIELDS, &stored, form),
+        &charts,
         refused,
     )
     .await
@@ -803,7 +815,28 @@ async fn save_experiment(
     Form(form): FormBody,
 ) -> Response {
     let work = async {
-        let body = edit::from_form(&form, &["title", "note", "conclusion", "page"]);
+        let mut body = edit::from_form(&form, &["title", "note", "conclusion", "page"]);
+        // Only a chart the form changed is set: saving the rest leaves them to the runs.
+        let changed: serde_json::Map<String, Value> = edit::charted(&app.db, &project, &name)
+            .await?
+            .into_iter()
+            .filter_map(|(key, stored)| {
+                let typed = form.get(&format!("chart:{key}"))?.trim();
+                (typed != stored.as_deref().unwrap_or_default()).then(|| {
+                    (
+                        key,
+                        if typed.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(typed)
+                        },
+                    )
+                })
+            })
+            .collect();
+        if !changed.is_empty() {
+            body.insert("charts".into(), Value::Object(changed));
+        }
         let outcome = edit::experiment(&app.db, &project, &name, &body).await?;
         match saved(outcome, &format!("/p/{project}/{name}")) {
             Ok(refused) => experiment_editor(&app, &project, &name, Some(&form), refused).await,
@@ -857,6 +890,7 @@ async fn run_editor(
         &format!("/r/{id}"),
         path,
         filled(&RUN_FIELDS, &found, form),
+        &[],
         refused,
     )
     .await

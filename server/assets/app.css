@@ -318,6 +318,13 @@ button.link:hover { text-decoration: underline; }
 .edit label span { font: 400 13px/1.3 Barlow, sans-serif; color: var(--soft); }
 .edit input, .edit textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); padding: 8px 10px; font: 400 15px/1.4 Barlow, sans-serif; }
 .edit textarea { resize: vertical; }
+.edit fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.edit legend { padding: 0; font: 600 18px/1 var(--bc); }
+.edit fieldset > span { font: 400 13px/1.3 Barlow, sans-serif; color: var(--soft); }
+.edit .charts > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 6px 18px; margin-top: 3px; }
+.edit .charts label { flex-direction: row; align-items: center; gap: 10px; font: 400 15px/1.3 Barlow, sans-serif; }
+.edit .charts label span { flex: 1 1 50%; min-width: 0; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
+.edit .charts input { flex: 1 1 50%; min-width: 0; padding: 5px 8px; }
 .edit textarea.page { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; min-height: 420px; }
 .edit input:focus, .edit textarea:focus { outline: 2px solid var(--flow); outline-offset: -1px; }
 .edit .act { display: flex; align-items: center; gap: 18px; }
