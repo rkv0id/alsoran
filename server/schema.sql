@@ -112,3 +112,22 @@ create table if not exists file (
 create unique index if not exists file_run on file (run, path) where run is not null;
 create unique index if not exists file_experiment on file (experiment, path) where experiment is not null;
 create unique index if not exists file_project on file (project, path) where project is not null;
+
+-- What the minute pass has already told, so that each thing is told once.
+-- Added to tables that may already exist. Checked first, so that a start with nothing to add
+-- takes no lock on a table in use.
+do $$
+begin
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'run' and column_name = 'told') then
+        alter table run add column told timestamptz;
+    end if;
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'experiment' and column_name = 'quiet_told') then
+        alter table experiment add column quiet_told timestamptz;
+    end if;
+end $$;
+create table if not exists told (
+    what text primary key,
+    at timestamptz not null default now()
+);

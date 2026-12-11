@@ -22,7 +22,10 @@ fn run_id(tag: &str) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("test-{tag}-{nanos}")
+    // The clock alone is not enough: on a Mac it ticks in microseconds.
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("test-{tag}-{nanos}-{count}")
 }
 
 fn start(run: &str, n: i64) -> String {

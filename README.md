@@ -20,13 +20,14 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 5 of 7, second part. The service takes lines and shows them as plain HTML: a board,
-projects, experiments (the variant table, one chart, the run marks, what differs, a page) and
-runs. Up to six ticked runs compare side by side at `/compare?runs=...`. Titles, notes,
-conclusions and pages are written in the browser or over the API. Runs, experiments and projects
-hold files, kept in an S3 store. Deleting moves to the trash; `/storage` shows what is stored and
-restores. The Rust core and the Python wrapper write a run to a local file and send it in the
-background. The minute pass (Telegram, removal after 30 days) comes next.
+Step 5 of 7. The service takes lines and shows them as plain HTML: a board, projects,
+experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Up to
+six ticked runs compare side by side at `/compare?runs=...`. Titles, notes, conclusions and pages
+are written in the browser or over the API. Runs, experiments and projects hold files, kept in
+an S3 store. Deleting moves to the trash; `/storage` shows what is stored and restores. Once a
+minute it tells Telegram what went silent or quiet and empties what the trash has held 30 days.
+The Rust core and the Python wrapper write a run to a local file and send it in the background.
+Putting it on the cluster and the first release come next.
 
 Not released yet: the crate, the wheel and the image come with the first version.
 
@@ -106,6 +107,21 @@ Files need an S3 store; without one, everything else works and files are off.
 | `ALSORAN_S3_URL` | The store's address, `http://` only. Unset: files off. |
 | `ALSORAN_S3_BUCKET`, `ALSORAN_S3_KEY`, `ALSORAN_S3_SECRET` | The bucket and the key that may read and write it. |
 | `ALSORAN_S3_REGION` | `garage` unless set. |
+
+## Messages
+
+Once a minute alsoran looks after itself. With a Telegram bot set, it sends one message when
+runs of an experiment go silent, one summary ten minutes after an experiment's last run ended,
+and one nudge when storage passes 5 GB. Each thing is told once. Without a bot it only empties
+what the trash has held for 30 days.
+
+| Setting | Holds |
+|---|---|
+| `ALSORAN_TELEGRAM_TOKEN`, `ALSORAN_TELEGRAM_CHAT` | The bot's token and the chat to write to. Unset: no messages. |
+| `ALSORAN_OWN_URL` | alsoran's own address, for the link in each message. |
+
+A run is silent after five minutes without a line, or after the `silent_after` seconds of its
+start line. A run that turned beats off is given a day.
 
 ## Test
 

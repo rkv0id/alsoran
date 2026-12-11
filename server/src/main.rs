@@ -54,14 +54,45 @@ async fn main() {
     } else {
         "files off: no ALSORAN_S3_URL"
     };
-    eprintln!("alsoran: listening on {listen}, times in {zone}, {files}");
-    axum::serve(
-        listener,
-        alsoran_server::app(Arc::new(App { db, zone, store })),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
-    .expect("server");
+    let telegram = alsoran_server::pass::Telegram::from_env().unwrap_or_else(|words| {
+        eprintln!("alsoran: {words}; no messages will be sent");
+        None
+    });
+    let own = std::env::var("ALSORAN_OWN_URL")
+        .ok()
+        .filter(|own| !own.is_empty());
+    let messages = if telegram.is_some() {
+        "Telegram on"
+    } else {
+        "Telegram off"
+    };
+    eprintln!("alsoran: listening on {listen}, times in {zone}, {files}, {messages}");
+    let app = Arc::new(App { db, zone, store });
+
+    // The minute pass runs beside the service. A failure is one line, and the next minute tries again.
+    let tended = app.clone();
+    tokio::spawn(async move {
+        let rules = alsoran_server::pass::Rules::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let pass = alsoran_server::pass::pass(
+                &tended.db,
+                tended.store.as_ref(),
+                telegram.as_ref(),
+                own.as_deref(),
+                &rules,
+            );
+            if let Err(error) = pass.await {
+                eprintln!("alsoran: the minute pass: {error}");
+            }
+        }
+    });
+    axum::serve(listener, alsoran_server::app(app))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("server");
 }

@@ -1,11 +1,22 @@
 //! alsoran: a very light experiment tracker for a homelab.
 
-/// A run's state as a screen shows it. A running run that has said nothing for its window
-/// (five minutes unless it set its own, never if it turned beats off) reads as silent.
+/// How long a running run may say nothing before it reads as silent, in seconds: five minutes
+/// unless it set its own window. With beats turned off, a day at least.
+macro_rules! window_sql {
+    () => {
+        "(case when r.beats then coalesce(r.silent_after, 300) \
+         else greatest(coalesce(r.silent_after, 0), 86400) end)::float8"
+    };
+}
+
+/// A run's state as a screen shows it. Silence is never stored: it is worked out here.
 macro_rules! status_sql {
     () => {
-        "case when r.status = 'running' and r.beats and now() - r.last_seen > \
-         make_interval(secs => coalesce(r.silent_after, 300)::float8) then 'silent' else r.status end"
+        concat!(
+            "case when r.status = 'running' and now() - r.last_seen > make_interval(secs => ",
+            window_sql!(),
+            ") then 'silent' else r.status end"
+        )
     };
 }
 
@@ -20,6 +31,7 @@ pub mod limits;
 pub mod lines;
 pub mod model;
 pub mod page;
+pub mod pass;
 pub mod read;
 pub mod stats;
 pub mod trash;

@@ -25,12 +25,16 @@ async fn setup() -> Option<(Arc<Db>, Store)> {
     Some((db, store))
 }
 
+/// A name no other call gets. The clock alone is not enough: on a Mac it ticks in
+/// microseconds, and two calls in a row can read the same instant.
 fn unique(tag: &str) -> String {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{tag}-{nanos}")
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{tag}-{nanos}-{count}")
 }
 
 /// A run in its own project, called silent after one second without a sign of life. Returns the project's name and the run's id.
