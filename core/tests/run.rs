@@ -91,6 +91,62 @@ fn a_run_reaches_the_tracker_and_leaves_no_file() {
 }
 
 #[test]
+fn points_say_when_they_were_logged_and_distributions_arrive_reduced() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("formats");
+    let run = Run::start(options("formats", Some(&url), &dir));
+    let id = run.id().to_string();
+    run.metric(
+        "loss/val",
+        &alsoran::Metric {
+            chart: Some("loss".into()),
+            ..Default::default()
+        },
+    );
+    run.log(0.0, &[("loss", 1.0), ("loss/val", 1.5)]);
+    std::thread::sleep(Duration::from_millis(30));
+    run.log(1.0, &[("loss", 0.5)]);
+    // A thousand values from -1 to 1, and two that are not numbers.
+    let mut values: Vec<f64> = (0..1000).map(|i| f64::from(i) / 499.5 - 1.0).collect();
+    values.extend([f64::NAN, f64::INFINITY]);
+    run.histogram("weights", &values, Some(40.0));
+    run.histogram("weights", &[3.0, 3.0, 3.0], None);
+    run.histogram("nothing", &[f64::NAN], Some(1.0));
+    run.finish();
+
+    let got = read(&url, &id).unwrap();
+    assert_eq!(got["refused"], 0);
+    let ts: Vec<f64> = got["curves"]["loss"]["ts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_f64().unwrap())
+        .collect();
+    assert!(
+        ts[0] >= 0.0 && ts[1] >= ts[0] + 0.029 && ts[1] < 5.0,
+        "{ts:?}"
+    );
+    // Both curves of one log call carry the same time.
+    assert_eq!(got["curves"]["loss/val"]["ts"][0].as_f64(), Some(ts[0]));
+    let weights = &got["dists"]["weights"];
+    assert_eq!(weights["snapshots"], 2);
+    assert_eq!(weights["xs"], json!([40.0, 1.0]));
+    assert_eq!(
+        (
+            weights["lo"][0].as_f64(),
+            weights["hi"][0].as_f64(),
+            weights["count"][0].as_f64()
+        ),
+        (Some(-1.0), Some(1.0), Some(1000.0))
+    );
+    assert!(weights["mean"][0].as_f64().unwrap().abs() < 1e-9);
+    assert_eq!(weights["bins"][0].as_array().unwrap().len(), 64);
+    // Everything at one value is one bin.
+    assert_eq!(weights["bins"][1], json!([3.0]));
+    assert!(got["dists"].get("nothing").is_none());
+}
+
+#[test]
 fn with_no_address_the_file_is_all_there_is_and_a_replay_sends_it() {
     let Some(url) = tracker() else { return };
     let dir = dir("file-only");

@@ -28,6 +28,6 @@ jobs:
       - name: A throwaway file store
         run: dev/store.sh
       - name: The Python side's tools
-        run: python -m venv python/.venv && python/.venv/bin/pip install --quiet maturin pytest
+        run: python -m venv python/.venv && python/.venv/bin/pip install --quiet maturin pytest numpy
       - name: Every test
         run: dev/test.sh

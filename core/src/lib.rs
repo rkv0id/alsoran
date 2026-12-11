@@ -100,6 +100,49 @@ pub struct Metric {
     pub summary: Option<String>,
     /// The x positions at which a curve is read for the tables.
     pub read_at: Option<Vec<f64>>,
+    /// The chart this metric is drawn in, with every other metric that names the same one.
+    pub chart: Option<String>,
+}
+
+/// The most bins a distribution is sent with.
+pub const BINS: usize = 64;
+
+/// What is sent of a bag of values: how they spread over equal bins between the lowest and
+/// the highest, and their mean. Values that are not finite numbers are left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reduced {
+    pub lo: f64,
+    pub hi: f64,
+    pub mean: f64,
+    pub bins: Vec<u64>,
+}
+
+impl Reduced {
+    /// None when no value is a finite number.
+    pub fn of(values: &[f64]) -> Option<Self> {
+        let (mut lo, mut hi, mut sum, mut count) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0u64);
+        for v in values.iter().filter(|v| v.is_finite()) {
+            (lo, hi) = (lo.min(*v), hi.max(*v));
+            sum += v;
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        // Everything at one value is one bin.
+        let mut bins = vec![0u64; if hi > lo { BINS } else { 1 }];
+        let scale = bins.len() as f64 / (hi - lo).max(f64::MIN_POSITIVE);
+        let last = bins.len() - 1;
+        for v in values.iter().filter(|v| v.is_finite()) {
+            bins[(((v - lo) * scale) as usize).min(last)] += 1;
+        }
+        Some(Self {
+            lo,
+            hi,
+            mean: sum / count as f64,
+            bins,
+        })
+    }
 }
 
 /// Where a run stands.
@@ -125,6 +168,8 @@ struct State {
 struct Shared {
     id: String,
     pid: u32,
+    /// When the run started: every point says how long after this it was logged.
+    born: Instant,
     state: Mutex<State>,
     wake: Condvar,
     /// Where this run's files wait to be sent, and how many wait.
@@ -178,6 +223,7 @@ impl Run {
         let shared = Arc::new(Shared {
             id,
             pid: std::process::id(),
+            born: now,
             state: Mutex::new(State {
                 file,
                 held: Vec::new(),
@@ -234,15 +280,44 @@ impl Run {
         self.log(x, &[(key, y)]);
     }
 
-    /// One x, and a value on each of several curves.
+    /// One x, and a value on each of several curves. Each point also says how many seconds
+    /// after the run's start it was logged, so the tracker can draw it against time.
     pub fn log(&self, x: f64, values: &[(&str, f64)]) {
+        let at = self.since();
         for (key, y) in values {
             self.line("point", |line| {
                 text(line, "key", key, KEY);
                 number(line, "x", x);
                 number(line, "y", *y);
+                number(line, "at", at);
             });
         }
+    }
+
+    /// A distribution at one step: weights, gradients, the losses of single examples. The
+    /// values are reduced here to at most 64 equal bins between their lowest and highest;
+    /// the values themselves are never sent. Without an `x`, snapshots count 0, 1, 2.
+    pub fn histogram(&self, key: &str, values: &[f64], x: Option<f64>) {
+        let Some(reduced) = Reduced::of(values) else {
+            return;
+        };
+        let at = self.since();
+        self.line("hist", |line| {
+            text(line, "key", key, KEY);
+            if let Some(x) = x {
+                number(line, "x", x);
+            }
+            number(line, "at", at);
+            number(line, "lo", reduced.lo);
+            number(line, "hi", reduced.hi);
+            number(line, "mean", reduced.mean);
+            field(line, "bins", &json!(reduced.bins));
+        });
+    }
+
+    /// Seconds since the run started, to the millisecond.
+    fn since(&self) -> f64 {
+        (self.shared.born.elapsed().as_secs_f64() * 1000.0).round() / 1000.0
     }
 
     /// A single number for the run, such as a final score. Sending a key again replaces it.
@@ -273,6 +348,9 @@ impl Run {
             }
             if let Some(at) = &how.read_at {
                 field(line, "read_at", &json!(at));
+            }
+            if let Some(chart) = &how.chart {
+                text(line, "chart", chart, KEY);
             }
         });
     }
@@ -650,6 +728,22 @@ mod tests {
         assert!(first
             .bytes()
             .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn a_bag_of_values_becomes_equal_bins_between_its_lowest_and_highest() {
+        let values: Vec<f64> = (0..640).map(f64::from).collect();
+        let reduced = Reduced::of(&values).unwrap();
+        assert_eq!((reduced.lo, reduced.hi, reduced.mean), (0.0, 639.0, 319.5));
+        assert_eq!(reduced.bins.len(), BINS);
+        // The highest value falls in the last bin, not past it.
+        assert_eq!(reduced.bins.iter().sum::<u64>(), 640);
+        assert!(reduced.bins.iter().all(|count| (9..=11).contains(count)));
+        // What is not a finite number is left out; nothing left is nothing to send.
+        let some = Reduced::of(&[f64::NAN, 2.0, f64::INFINITY, 2.0]).unwrap();
+        assert_eq!((some.lo, some.hi, some.bins), (2.0, 2.0, vec![2]));
+        assert_eq!(Reduced::of(&[f64::NAN]), None);
+        assert_eq!(Reduced::of(&[]), None);
     }
 
     #[test]

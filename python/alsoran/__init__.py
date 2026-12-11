@@ -7,6 +7,7 @@
 A log call copies a line into memory. Nothing here waits on the network or raises.
 """
 
+import array
 import atexit
 import json
 import math
@@ -109,11 +110,26 @@ class Run:
         except Exception:
             pass
 
-    def metric(self, key, *, unit=None, x_label=None, summary=None, read_at=None):
-        """Says how a metric is read: its unit, its x axis, and "last", "min" or "max"."""
+    def metric(self, key, *, unit=None, x_label=None, summary=None, read_at=None, chart=None):
+        """Says how a metric is read: its unit, its x axis, and "last", "min" or "max".
+
+        Metrics that name the same `chart` are drawn together: run.metric("loss/val", chart="loss").
+        """
         try:
             at = None if read_at is None else [_number(x) for x in read_at]
-            self._core.metric(str(key), _text(unit), _text(x_label), _text(summary), at)
+            self._core.metric(str(key), _text(unit), _text(x_label), _text(summary), at,
+                              _text(chart))
+        except Exception:
+            pass
+
+    def histogram(self, key, values, step=None):
+        """A distribution at one step: weights, gradients, the losses of single examples.
+
+        `values` is a list, a numpy array or a torch tensor, of any shape. They are reduced
+        here to 64 bins; the values themselves are never sent.
+        """
+        try:
+            self._core.histogram(str(key), _floats(values), None if step is None else _number(step))
         except Exception:
             pass
 
@@ -213,6 +229,33 @@ def _number(value):
         return float(value)
     except Exception:
         return math.nan
+
+
+def _floats(values):
+    """Any bag of numbers as the bytes of 64-bit floats, least significant byte first."""
+    for name in ("detach", "double", "cpu"):  # a torch tensor, wherever it lives
+        step = getattr(values, name, None)
+        if callable(step):
+            values = step()
+    numpy = sys.modules.get("numpy")
+    if numpy is not None:
+        return numpy.asarray(values, dtype="<f8").tobytes()
+    tolist = getattr(values, "tolist", None)
+    if callable(tolist):
+        values = tolist()
+    flat = array.array("d", _flat(values))
+    if sys.byteorder == "big":
+        flat.byteswap()
+    return flat.tobytes()
+
+
+def _flat(values):
+    """The numbers of nested lists, one after another. What is not a number counts as NaN."""
+    if isinstance(values, (list, tuple, set, frozenset, range)):
+        for item in values:
+            yield from _flat(item)
+    else:
+        yield _number(values)
 
 
 def _json(value):

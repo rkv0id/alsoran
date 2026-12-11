@@ -76,10 +76,25 @@ impl PyRun {
     fn log(&self, x: f64, keys: Vec<String>, values: Vec<f64>) {
         quiet(|| {
             if let Some(run) = &self.run {
-                for (key, y) in keys.iter().zip(values) {
-                    run.point(key, x, y);
-                }
+                let pairs: Vec<(&str, f64)> = keys.iter().map(String::as_str).zip(values).collect();
+                run.log(x, &pairs);
             }
+        });
+    }
+
+    /// `values` arrive as the bytes of 64-bit floats, least significant byte first.
+    #[pyo3(signature = (key, values, x=None))]
+    fn histogram(&self, py: Python<'_>, key: &str, values: Vec<u8>, x: Option<f64>) {
+        py.detach(|| {
+            quiet(|| {
+                let floats: Vec<f64> = values
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|bytes| f64::from_le_bytes(*bytes))
+                    .collect();
+                self.run.as_ref().map(|run| run.histogram(key, &floats, x))
+            })
         });
     }
 
@@ -91,7 +106,7 @@ impl PyRun {
         quiet(|| self.run.as_ref().map(|run| run.note(text)));
     }
 
-    #[pyo3(signature = (key, unit=None, x_label=None, summary=None, read_at=None))]
+    #[pyo3(signature = (key, unit=None, x_label=None, summary=None, read_at=None, chart=None))]
     fn metric(
         &self,
         key: &str,
@@ -99,12 +114,14 @@ impl PyRun {
         x_label: Option<String>,
         summary: Option<String>,
         read_at: Option<Vec<f64>>,
+        chart: Option<String>,
     ) {
         let how = Metric {
             unit,
             x_label,
             summary,
             read_at,
+            chart,
         };
         quiet(|| self.run.as_ref().map(|run| run.metric(key, &how)));
     }
