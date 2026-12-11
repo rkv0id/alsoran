@@ -79,8 +79,19 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+      # crates.io wants a crate's first version published by hand. A version that is already
+      # there is left alone, so the tag of that first version still passes.
+      - name: Is this version on crates.io already?
+        id: there
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "alsoran") | .version')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A 'alsoran release workflow' "https://crates.io/api/v1/crates/alsoran/$version")
+          echo "alsoran $version: crates.io answers $code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.there.outputs.code != '200'
         id: auth
       - run: cargo publish -p alsoran
+        if: steps.there.outputs.code != '200'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
