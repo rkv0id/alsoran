@@ -20,10 +20,11 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 4 of 7, first part. The service takes lines and shows them as plain HTML: a board, projects,
+Step 4 of 7. The service takes lines and shows them as plain HTML: a board, projects,
 experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Titles,
-notes, conclusions and pages are written in the browser or over the API. The Rust core and the
-Python wrapper write a run to a local file and send it in the background. Files come next.
+notes, conclusions and pages are written in the browser or over the API. Runs, experiments and
+projects hold files, kept in an S3 store. The Rust core and the Python wrapper write a run to a
+local file and send it in the background. Compare, storage and the minute pass come next.
 
 Not released yet: the crate, the wheel and the image come with the first version.
 
@@ -33,6 +34,7 @@ Not released yet: the crate, the wheel and the image come with the first version
 | `core/` | The run side, a Rust crate: local file first, sent in the background. |
 | `python/` | The Python wrapper around the core. |
 | `demo/` | Made-up experiments to look at the screens with. |
+| `dev/` | A throwaway file store for a laptop. |
 
 ## Use
 
@@ -44,6 +46,7 @@ run = alsoran.start(project="brain", experiment="lookahead-sweep",
 for step, batch in enumerate(stream):
     run.log(step, loss=learn(batch))
 run.number("mistakes_after_1000", mistakes)
+run.file("figures/by_task.svg")
 run.finish()
 ```
 
@@ -52,10 +55,14 @@ file under `~/.alsoran`. A log call copies a line into memory; nothing waits on 
 raises. If the tracker is away, the run goes on and `python -m alsoran replay` sends the rest
 later. Any other language posts the same lines to `/api/lines`; `check.sh` shows them.
 
+`run.file` copies the file beside the run's lines and sends it after them, so the original may
+change or go. A run started from a tree with uncommitted changes sends them as `diff.patch`.
+
 ## Run
 
 ```sh
 export ALSORAN_DATABASE_URL=postgres://alsoran@127.0.0.1:5433/alsoran
+dev/store.sh && . dev/store.env # optional: a throwaway Garage in Docker, for files
 ALSORAN_LISTEN=127.0.0.1:8080 ALSORAN_TIMEZONE=Europe/Amsterdam cargo run --release
 python3 demo/seed.py            # made-up experiments, then open http://127.0.0.1:8080
 ./check.sh                      # a run goes in and comes back
@@ -71,11 +78,38 @@ curl -X PATCH http://127.0.0.1:8080/api/p/brain/lookahead-sweep -H 'Content-Type
   -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead"}'
 ```
 
+## Files
+
+A file has one address, and the same address takes it, gives it back and removes it:
+
+```sh
+curl -T by_task.svg http://127.0.0.1:8080/files/r/01JEXAMPLE/figures/by_task.svg   # a run's
+curl -T sketch.png  http://127.0.0.1:8080/files/e/brain/lookahead-sweep/sketch.png # an experiment's
+curl -T plan.pdf    http://127.0.0.1:8080/files/p/brain/plan.pdf                   # a project's
+curl -X DELETE      http://127.0.0.1:8080/files/p/brain/plan.pdf
+```
+
+A page shows its own files by name: `![By task](sketch.png)` for a picture, `[the plan](plan.pdf)`
+for a link, and `<by task.png>` in angle brackets when the name has a space. A file of a run, or
+of another page, goes by its address: `![By task](/files/r/01JEXAMPLE/figures/by_task.svg)`.
+Each Files panel gives these words ready to copy, under "For a page". A figure that pastes
+`/api/kit.css` into its own style block follows the screens' look and the reader's theme. The same address again replaces the file. 20 MB a
+file; 200 files a run, 100 a page, 200 MB each. What a run sent goes only with its run.
+
+Files need an S3 store; without one, everything else works and files are off.
+
+| Setting | Holds |
+|---|---|
+| `ALSORAN_S3_URL` | The store's address, `http://` only. Unset: files off. |
+| `ALSORAN_S3_BUCKET`, `ALSORAN_S3_KEY`, `ALSORAN_S3_SECRET` | The bucket and the key that may read and write it. |
+| `ALSORAN_S3_REGION` | `garage` unless set. |
+
 ## Test
 
 ```sh
 export ALSORAN_TEST_DATABASE_URL=postgres://alsoran@127.0.0.1:5433/alsoran
 export ALSORAN_TEST_URL=http://127.0.0.1:8080      # a running alsoran, for the run side
+. dev/store.env                                    # the store's settings, for the file tests
 cargo test --release
 cd python && maturin develop && python -m pytest tests
 ```

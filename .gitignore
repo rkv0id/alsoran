@@ -4,3 +4,6 @@ __pycache__/
 .pytest_cache/
 # maturin develop puts the built module beside the Python sources
 /python/alsoran/*.so
+# the throwaway file store of dev/store.sh
+dev/store.env
+dev/garage.toml

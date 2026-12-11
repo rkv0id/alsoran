@@ -4,7 +4,7 @@
 Usage: python3 demo/seed.py [http://127.0.0.1:8080]
 Every run of this script adds the same experiments again under new run ids.
 """
-import json, math, random, sys, time, urllib.request
+import json, math, random, sys, time, urllib.error, urllib.parse, urllib.request
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
 NOW = time.time()
@@ -81,7 +81,7 @@ def sweep():
     """Four variants, twelve seeds each. One run failed, one went silent, one was run again."""
     arms = [("no lookahead", 0, 24.0, 268, 0.502, 33), ("lookahead 2", 2, 20.0, 236, 0.467, 36),
             ("lookahead 4", 4, 17.0, 212, 0.412, 41), ("lookahead 8", 8, 18.2, 221, 0.431, 58)]
-    first = True
+    first, kept = True, None
     for name, depth, tail, mistakes, loss, minutes in arms:
         for seed in range(1, 13):
             rnd = random.Random(f"{name}{seed}")
@@ -102,7 +102,10 @@ def sweep():
             else:
                 if (name, seed) == ("lookahead 2", 10):
                     run(*where, curves, {k: v * 1.3 for k, v in numbers.items()}, **{**common, "ago": common["ago"] + 300})
-                run(*where, curves, numbers, run_note="Slow start until example 120, then the steepest drop of the 12 seeds." if (name, seed) == ("lookahead 4", 7) else None, **common)
+                noted = (name, seed) == ("lookahead 4", 7)
+                rid = run(*where, curves, numbers, run_note="Slow start until example 120, then the steepest drop of the 12 seeds." if noted else None, **common)
+                kept = rid if noted else kept
+    return kept
 
 
 def wide():
@@ -146,6 +149,35 @@ def write(path, **fields):
         json.load(answer)
 
 
+def put(path, body):
+    """A file, sent to its address. False when alsoran has no file store set."""
+    request = urllib.request.Request(URL + urllib.parse.quote(path), body, method="PUT")
+    try:
+        with urllib.request.urlopen(request) as answer:
+            json.load(answer)
+        return True
+    except urllib.error.HTTPError as error:
+        if error.code == 503:
+            return False
+        raise
+
+
+def figure(title, rows, unit):
+    """A bar figure in the look of the screens: the style kit is pasted into the figure itself."""
+    with urllib.request.urlopen(URL + "/api/kit.css") as answer:
+        kit = answer.read().decode()
+    top = max(value for _, value in rows)
+    height = 44 + 34 * len(rows)
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="664" height="{height + 16}" viewBox="-12 -8 664 {height + 16}"><style><![CDATA[{kit}]]></style>',
+             f'<text x="0" y="16" class="strong">{title}</text>']
+    for i, (name, value) in enumerate(rows):
+        y = 40 + 34 * i
+        width = round(440 * value / top)
+        parts.append(f'<text x="0" y="{y + 15}">{name}</text><rect x="130" y="{y}" width="{width}" height="20" rx="4" fill="var(--s0)"/>'
+                     f'<text x="{138 + width}" y="{y + 15}" class="soft">{value} {unit}</text>')
+    return "".join(parts + ["</svg>"]).encode()
+
+
 BRAIN = """A model that keeps learning from every example it sees, one at a time. Each experiment here asks one question about it.
 
 ## Open questions
@@ -173,8 +205,18 @@ Lookahead 8 costs 40% more time than 4 and is not better on any seed but two. Th
 1. Rerun seed 8 of lookahead 8 with more memory.
 2. Read `mistakes per 100` at 500 examples as well: the order is already settled there.
 """
+TIME = "\n![Minutes for 1,000 examples, by variant](<time by variant.svg>)\n"
 
-sweep(), wide(), live(), bare()
+kept = sweep()
+wide(), live(), bare()
+minutes = [("no lookahead", 33), ("lookahead 2", 36), ("lookahead 4", 41), ("lookahead 8", 58)]
+if put("/files/e/brain/lookahead-sweep/time by variant.svg", figure("Minutes for 1,000 examples", minutes, "min")):
+    SWEEP += TIME + f"\nThe best seed, task by task:\n\n![Mistakes by task](/files/r/{kept}/figures/mistakes%20by%20task.svg)\n"
+    put(f"/files/r/{kept}/figures/mistakes by task.svg", figure("Mistakes by task, lookahead 4, seed 7", [(f"task {i}", v) for i, v in enumerate((31, 24, 22, 19, 17, 12), 1)], ""))
+    put(f"/files/r/{kept}/weights/summary.txt", b"layers 6, width 256, 1.9 million numbers\n")
+    put("/files/p/brain/reading list.txt", b"Online learning, a short reading list.\n")
+else:
+    print("no file store: the demo has no files")
 write("/api/p/brain", note="live-learning model, lab work", page=BRAIN)
 write("/api/p/stakehouse-lab", note="new models before they go live")
 write("/api/p/brain/lookahead-sweep", baseline="no lookahead", page=SWEEP,
