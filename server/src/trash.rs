@@ -264,13 +264,18 @@ pub async fn storage(db: &Db) -> Result<Storage, Error> {
             &[],
         )
         .await?;
-    // A point is two numbers of eight bytes. Files are the experiment's own and its runs'.
+    // A kept point is two numbers of eight bytes, and four more for its time. A stretch of a
+    // long curve adds its lowest and highest; a snapshot of a distribution is about 300 bytes.
+    // Files are the experiment's own and its runs'.
     let experiments = q
         .query(
             "select p.name, e.name, count(r.id), \
              (coalesce((select sum(bytes) from file f where f.experiment = e.id), 0) \
               + coalesce((select sum(f.bytes) from file f join run fr on fr.id = f.run where fr.experiment = e.id), 0))::bigint, \
-             coalesce((select sum(c.n)::bigint * 16 from curve c join run cr on cr.id = c.run where cr.experiment = e.id), 0)::bigint \
+             (coalesce((select sum(c.n::bigint * (case when c.timed then 20 else 16 end) \
+                 + (case when c.seen > c.n then 16 * greatest(c.n - 2048, 0) else 0 end)) \
+               from curve c join run cr on cr.id = c.run where cr.experiment = e.id), 0) \
+              + coalesce((select sum(d.n)::bigint * 300 from dist d join run dr on dr.id = d.run where dr.experiment = e.id), 0))::bigint \
              from experiment e join project p on p.id = e.project \
              left join run r on r.experiment = e.id and r.deleted is null \
              where e.deleted is null and p.deleted is null group by p.name, e.name, e.id \

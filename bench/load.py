@@ -43,7 +43,7 @@ def one(i):
     for step in range(POINTS):
         for k in range(CURVES):
             lines.append({"run": run, "n": n, "t": "point", "key": f"curve{k}",
-                          "x": step, "y": 1.0 / (step + 1 + k)})
+                          "x": step, "y": 1.0 / (step + 1 + k), "at": step / 8})
             n += 1
         if len(lines) >= BATCH or step == POINTS - 1:
             if step == POINTS - 1:

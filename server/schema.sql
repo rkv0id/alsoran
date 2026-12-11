@@ -33,6 +33,8 @@ create table if not exists metric (
     x_label text,
     summary text not null default 'last',
     read_at double precision[],
+    -- The chart this metric is drawn in. Null: a chart of its own.
+    chart text,
     primary key (experiment, key)
 );
 
@@ -82,13 +84,17 @@ create table if not exists curve (
     vlast double precision,
     vmin double precision,
     vmax double precision,
-    -- A long curve is kept as stretches of `stride` points. These hold the points of the
-    -- stretch that is not full yet: how many, the sums of x and y, the lowest, the highest.
+    -- A long curve is kept as stretches of several points. These hold the points of the
+    -- stretch that is not full yet: how many, the sums of x, y and time, the lowest, the highest.
+    -- `stride` is only what a curve thinned before 0.2 stood at; it never changes again.
     pn int not null default 0,
     px double precision not null default 0,
     py double precision not null default 0,
     plo double precision,
     phi double precision,
+    pt double precision not null default 0,
+    -- True while every point came with its time since the run started.
+    timed boolean not null default false,
     primary key (run, key)
 );
 
@@ -98,11 +104,44 @@ create table if not exists chunk (
     no int not null,
     xs double precision[] not null,
     ys double precision[] not null,
-    -- Of a thinned curve: each stretch's lowest and highest. Null while every point is kept.
+    -- Of stretches that stand for several points: each one's lowest and highest. Null while
+    -- every point is kept.
     lo double precision[],
     hi double precision[],
+    -- Seconds since the run started, of each point or the mean of each stretch.
+    ts real[],
+    -- How many points each stretch of this chunk stands for. Null in a chunk from before 0.2:
+    -- the curve's `stride` then says it.
+    every int,
     primary key (run, key, no),
     foreign key (run, key) references curve on delete cascade
+);
+
+-- A distribution logged over steps. `seen` counts the snapshots sent, `n` the ones kept.
+create table if not exists dist (
+    run text not null references run on delete cascade,
+    key text not null,
+    seen bigint not null default 0,
+    n int not null default 0,
+    primary key (run, key)
+);
+
+-- One kept snapshot: equal bins between `lo` and `hi`. A long series joins neighbours, which
+-- re-bins and sums them; `every` says how many snapshots a row stands for.
+create table if not exists snapshot (
+    run text not null,
+    key text not null,
+    no int not null,
+    every int not null default 1,
+    x double precision not null,
+    at real,
+    count double precision not null,
+    lo double precision not null,
+    hi double precision not null,
+    mean double precision not null,
+    bins real[] not null,
+    primary key (run, key, no),
+    foreign key (run, key) references dist on delete cascade
 );
 
 -- A file belongs to one run, one experiment or one project. Its bytes live in the object
@@ -146,6 +185,16 @@ begin
             add column px double precision not null default 0,
             add column py double precision not null default 0,
             add column plo double precision, add column phi double precision;
+    end if;
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'curve' and column_name = 'timed') then
+        alter table curve add column pt double precision not null default 0,
+            add column timed boolean not null default false;
+        alter table chunk add column ts real[], add column every int;
+    end if;
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'metric' and column_name = 'chart') then
+        alter table metric add column chart text;
     end if;
 end $$;
 create table if not exists told (

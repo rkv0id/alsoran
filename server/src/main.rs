@@ -73,6 +73,17 @@ async fn main() {
         }
         _ => {}
     }
+    if let Ok(asked) = std::env::var("ALSORAN_CURVE_DETAIL") {
+        match asked.parse::<i64>() {
+            Ok(detail) if (64..=65_536).contains(&detail) => {
+                let _ = alsoran_server::lines::DETAIL.set(detail);
+            }
+            _ => eprintln!(
+                "alsoran: ALSORAN_CURVE_DETAIL is not a number from 64 to 65536; curves keep {} stretches a doubling",
+                alsoran_server::limits::CURVE_DETAIL
+            ),
+        }
+    }
     let messages = if telegram.is_some() {
         "Telegram on"
     } else {

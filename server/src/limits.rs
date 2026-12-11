@@ -18,7 +18,15 @@ pub const REPEAT_BYTES: usize = 1024;
 pub const REPEAT_KEYS: usize = 8;
 pub const NUMBERS: i64 = 500;
 pub const CURVES: i64 = 200;
-pub const CURVE_POINTS: usize = 5000;
+/// Stretches kept for each doubling of a curve's length, unless ALSORAN_CURVE_DETAIL says
+/// otherwise. A curve is whole up to twice this many points.
+pub const CURVE_DETAIL: i64 = 1024;
+/// Distributions a run may hold, the bins one snapshot is kept with, and the most it may send.
+pub const DISTS: i64 = 100;
+pub const BINS: usize = 64;
+pub const BINS_SENT: usize = 512;
+/// A point's time since its run started is dropped when it is not within ten years.
+pub const SINCE_MAX: f64 = 315_360_000.0;
 pub const CHUNK: usize = 256;
 pub const HOST: usize = 100;
 pub const COMMIT: usize = 64;

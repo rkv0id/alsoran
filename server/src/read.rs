@@ -4,6 +4,12 @@ use crate::db::{Db, Q};
 use crate::lines::Error;
 use serde_json::{json, Map, Value};
 
+/// A stored time, to the millisecond: it is kept in four bytes, which is that fine for the
+/// first few hours of a run and fine enough after.
+fn milli(t: f32) -> f64 {
+    (f64::from(t) * 1000.0).round() / 1000.0
+}
+
 pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Value>, Error> {
     let mut guard = db.reader().await?;
     let conn = guard.as_mut().expect("connected");
@@ -39,14 +45,26 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
         numbers.insert(row.get(0), json!(row.get::<_, f64>(1)));
     }
 
-    // A long curve is kept as stretches of `every` points: xs and ys are then each stretch's
-    // middle and mean, and lo and hi its lowest and highest. A short one is kept whole.
+    // A long curve is kept as stretches: xs and ys are then each stretch's middle and mean,
+    // lo and hi its lowest and highest, counts how many points it stands for. A curve that
+    // is whole has none of the three. ts is each one's time since the run started.
+    struct Curve {
+        old: i32,
+        timed: bool,
+        thinned: bool,
+        xs: Vec<f64>,
+        ys: Vec<f64>,
+        lo: Vec<f64>,
+        hi: Vec<f64>,
+        ts: Vec<f64>,
+        counts: Vec<i32>,
+    }
     let mut curves = Map::new();
-    let mut waiting = Vec::new();
+    let mut kept: Vec<(String, Curve, Option<[f64; 6]>)> = Vec::new();
     for row in client
         .query(
-            "select key, n, vlast, vmin, vmax, stride, pn, px, py, plo, phi from curve \
-             where run = $1 order by key",
+            "select key, n, vlast, vmin, vmax, stride, pn, px, py, plo, phi, pt, timed, seen \
+             from curve where run = $1 order by key",
             &[&id],
         )
         .await?
@@ -56,64 +74,152 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
             row.get(0),
             json!({
                 "points": row.get::<_, i32>(1) + i32::from(pending > 0),
+                "sent": row.get::<_, i64>(13),
                 "last": row.get::<_, Option<f64>>(2),
                 "min": row.get::<_, Option<f64>>(3),
                 "max": row.get::<_, Option<f64>>(4),
-                "every": row.get::<_, i32>(5),
             }),
         );
-        if pending > 0 {
-            // The stretch that is not full yet closes the curve.
-            let n = f64::from(pending);
-            waiting.push((
-                row.get::<_, String>(0),
-                [
-                    row.get::<_, f64>(7) / n,
-                    row.get::<_, f64>(8) / n,
-                    row.get::<_, Option<f64>>(9).unwrap_or(0.0),
-                    row.get::<_, Option<f64>>(10).unwrap_or(0.0),
-                ],
-            ));
-        }
+        // The stretch that is not full yet closes the curve.
+        let n = f64::from(pending);
+        let waiting = (pending > 0).then(|| {
+            [
+                row.get::<_, f64>(7) / n,
+                row.get::<_, f64>(8) / n,
+                row.get::<_, Option<f64>>(9).unwrap_or(0.0),
+                row.get::<_, Option<f64>>(10).unwrap_or(0.0),
+                row.get::<_, f64>(11) / n,
+                n,
+            ]
+        });
+        kept.push((
+            row.get(0),
+            Curve {
+                old: row.get(5),
+                timed: row.get(12),
+                thinned: false,
+                xs: Vec::new(),
+                ys: Vec::new(),
+                lo: Vec::new(),
+                hi: Vec::new(),
+                ts: Vec::new(),
+                counts: Vec::new(),
+            },
+            waiting,
+        ));
     }
+
+    let mut dists = Map::new();
+    for row in client
+        .query(
+            "select key, n, seen from dist where run = $1 order by key",
+            &[&id],
+        )
+        .await?
+    {
+        dists.insert(
+            row.get(0),
+            json!({"snapshots": row.get::<_, i32>(1), "sent": row.get::<_, i64>(2)}),
+        );
+    }
+
     if with_points {
-        let add = |curve: &mut Map<String, Value>, field: &str, part: Vec<f64>| match curve
-            .entry(field)
-            .or_insert_with(|| json!([]))
-        {
-            Value::Array(all) => all.extend(part.into_iter().map(|v| json!(v))),
-            _ => unreachable!(),
-        };
         for row in client
             .query(
-                "select key, xs, ys, lo, hi from chunk where run = $1 order by key, no",
+                "select key, xs, ys, lo, hi, ts, every from chunk where run = $1 order by key, no",
                 &[&id],
             )
             .await?
         {
             let key: String = row.get(0);
-            let Some(Value::Object(curve)) = curves.get_mut(&key) else {
+            let Ok(at) = kept.binary_search_by(|(k, _, _)| k.as_str().cmp(&key)) else {
                 continue;
             };
-            let ranged = curve["every"].as_i64().unwrap_or(1) > 1;
+            let curve = &mut kept[at].1;
             let (xs, ys): (Vec<f64>, Vec<f64>) = (row.get(1), row.get(2));
-            if ranged {
-                // A chunk from before stretches had a range counts each point as its own.
-                let lo: Option<Vec<f64>> = row.get(3);
-                let hi: Option<Vec<f64>> = row.get(4);
-                add(curve, "lo", lo.unwrap_or_else(|| ys.clone()));
-                add(curve, "hi", hi.unwrap_or_else(|| ys.clone()));
+            let len = xs.len().min(ys.len());
+            // A chunk from before 0.2 says nothing of its own: the curve's stride counts,
+            // and without a range each point is its own lowest and highest.
+            let every = row.get::<_, Option<i32>>(6).unwrap_or(curve.old);
+            let lo: Option<Vec<f64>> = row.get(3);
+            let hi: Option<Vec<f64>> = row.get(4);
+            let ts: Option<Vec<f32>> = row.get(5);
+            curve.thinned |= every > 1;
+            for (i, y) in ys.iter().enumerate().take(len) {
+                let (lo, hi) = (lo.as_ref(), hi.as_ref());
+                curve
+                    .lo
+                    .push(lo.and_then(|v| v.get(i)).copied().unwrap_or(*y));
+                curve
+                    .hi
+                    .push(hi.and_then(|v| v.get(i)).copied().unwrap_or(*y));
+                match ts.as_ref().and_then(|v| v.get(i)) {
+                    Some(t) => curve.ts.push(milli(*t)),
+                    None => curve.timed = false,
+                }
             }
-            add(curve, "xs", xs);
-            add(curve, "ys", ys);
+            curve.counts.extend(std::iter::repeat_n(every, len));
+            curve.xs.extend_from_slice(&xs[..len]);
+            curve.ys.extend_from_slice(&ys[..len]);
         }
-        for (key, [x, y, lo, hi]) in waiting {
-            if let Some(Value::Object(curve)) = curves.get_mut(&key) {
-                add(curve, "xs", vec![x]);
-                add(curve, "ys", vec![y]);
-                add(curve, "lo", vec![lo]);
-                add(curve, "hi", vec![hi]);
+        for (key, mut curve, waiting) in kept {
+            if let Some([x, y, lo, hi, t, n]) = waiting {
+                curve.xs.push(x);
+                curve.ys.push(y);
+                curve.lo.push(lo);
+                curve.hi.push(hi);
+                curve.ts.push(t);
+                curve.counts.push(n as i32);
+                curve.thinned |= n > 1.0;
             }
+            let Some(Value::Object(out)) = curves.get_mut(&key) else {
+                continue;
+            };
+            out.insert("xs".into(), json!(curve.xs));
+            out.insert("ys".into(), json!(curve.ys));
+            if curve.thinned {
+                out.insert("lo".into(), json!(curve.lo));
+                out.insert("hi".into(), json!(curve.hi));
+                out.insert("counts".into(), json!(curve.counts));
+            }
+            if curve.timed && curve.ts.len() == curve.xs.len() {
+                out.insert("ts".into(), json!(curve.ts));
+            }
+        }
+
+        // A distribution: one entry a kept snapshot. `every` says how many snapshots sent
+        // each one stands for; its bins are equal, between its lo and its hi.
+        let mut rows: std::collections::BTreeMap<String, Vec<tokio_postgres::Row>> =
+            std::collections::BTreeMap::new();
+        for row in client
+            .query(
+                "select key, x, at, every, count, lo, hi, mean, bins from snapshot \
+                 where run = $1 order by key, no",
+                &[&id],
+            )
+            .await?
+        {
+            rows.entry(row.get(0)).or_default().push(row);
+        }
+        for (key, rows) in rows {
+            let Some(Value::Object(out)) = dists.get_mut(&key) else {
+                continue;
+            };
+            let column = |i: usize| -> Vec<f64> { rows.iter().map(|r| r.get(i)).collect() };
+            let ts: Vec<Option<f32>> = rows.iter().map(|r| r.get(2)).collect();
+            out.insert("xs".into(), json!(column(1)));
+            if ts.iter().all(Option::is_some) {
+                let ts: Vec<f64> = ts.into_iter().flatten().map(milli).collect();
+                out.insert("ts".into(), json!(ts));
+            }
+            let every: Vec<i32> = rows.iter().map(|r| r.get(3)).collect();
+            out.insert("every".into(), json!(every));
+            out.insert("count".into(), json!(column(4)));
+            out.insert("lo".into(), json!(column(5)));
+            out.insert("hi".into(), json!(column(6)));
+            out.insert("mean".into(), json!(column(7)));
+            let bins: Vec<Vec<f32>> = rows.iter().map(|r| r.get(8)).collect();
+            out.insert("bins".into(), json!(bins));
         }
     }
 
@@ -142,5 +248,6 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
         "refused": r.get::<_, i32>(21),
         "numbers": numbers,
         "curves": curves,
+        "dists": dists,
     })))
 }
