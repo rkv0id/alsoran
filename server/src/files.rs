@@ -181,7 +181,7 @@ impl Store {
         self.send(request, Duration::from_secs(20)).await
     }
 
-    async fn delete(&self, key: &str) -> Result<(), String> {
+    pub async fn delete(&self, key: &str) -> Result<(), String> {
         let url = self
             .bucket
             .delete_object(Some(&self.credentials), key)
@@ -544,7 +544,8 @@ pub fn size(bytes: i64) -> String {
     match bytes {
         b if b < 1000 => format!("{b} B"),
         b if b < 1_000_000 => format!("{} KB", (b + 500) / 1000),
-        b => format!("{:.1} MB", b as f64 / 1e6),
+        b if b < 1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b => format!("{:.1} GB", b as f64 / 1e9),
     }
 }
 

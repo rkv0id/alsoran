@@ -54,6 +54,8 @@ pub struct Board {
     pub looks: Vec<Look>,
     pub experiments: Vec<Listed>,
     pub projects: Vec<ProjectRow>,
+    /// Postgres and files together. Filled in for the screen; the storage answer has the detail.
+    pub stored_bytes: i64,
 }
 
 pub async fn board(db: &Db) -> Result<Board, Error> {
@@ -176,6 +178,7 @@ pub async fn board(db: &Db) -> Result<Board, Error> {
         looks,
         experiments,
         projects,
+        stored_bytes: 0,
     })
 }
 

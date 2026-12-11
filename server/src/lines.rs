@@ -240,7 +240,7 @@ async fn start(q: &mut Tx<'_, '_>, run: &str, s: Start, st: &mut St) -> Result<(
     let pid: i64 = q
         .query_one(
             "insert into project (name) values ($1) \
-             on conflict (name) do update set name = excluded.name returning id",
+             on conflict (name) do update set name = excluded.name, deleted = null returning id",
             &[&project],
         )
         .await?
@@ -248,7 +248,7 @@ async fn start(q: &mut Tx<'_, '_>, run: &str, s: Start, st: &mut St) -> Result<(
     let eid: i64 = q
         .query_one(
             "insert into experiment (project, name) values ($1, $2) \
-             on conflict (project, name) do update set name = excluded.name returning id",
+             on conflict (project, name) do update set name = excluded.name, deleted = null returning id",
             &[&pid, &experiment],
         )
         .await?

@@ -47,6 +47,7 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                     span.grow {}
                     @if frame.live.0 > 0 { span.st { (mark("running", 10)) (frame.live.0) b { " running" } } }
                     @if frame.live.1 > 0 { span.st.bad { (mark("silent", 10)) (frame.live.1) b { " silent" } } }
+                    a.st href="/storage" { "storage" }
                 }
                 (body)
             }
@@ -93,7 +94,7 @@ pub(crate) fn swatch(colour: Option<usize>) -> Markup {
     html! { i.sw.(class).dash[dashed] {} }
 }
 
-fn panel(title: &str, hint: &str, body: Markup) -> Markup {
+pub(crate) fn panel(title: &str, hint: &str, body: Markup) -> Markup {
     html! {
         section.panel {
             header { h2 { (title) } span.hint { (hint) } }
@@ -889,7 +890,7 @@ fn listed(rows: &[Listed], with_project: bool) -> Markup {
         @for row in rows {
             a href=(format!("/p/{}/{}", row.project, row.name)) {
                 div {
-                    div.t { (title_or(row.title.as_ref(), &row.name)) @if with_project { span { (row.project) } } }
+                    div.t { b title=(title_or(row.title.as_ref(), &row.name)) { (title_or(row.title.as_ref(), &row.name)) } @if with_project { span { (row.project) } } }
                     div.s {
                         @let conclusion = row.conclusion.as_deref().filter(|c| !c.is_empty());
                         @if conclusion.is_none() { span.open { "open" } }
@@ -957,7 +958,7 @@ pub fn board(b: &crate::board::Board) -> Markup {
                                     (mark(&l.status, 12))
                                     div style="min-width:0" {
                                         b { (l.variant) @if !l.label.is_empty() { " · " (l.label) } }
-                                        span { (l.project) " / " (l.experiment) @if let Some(host) = &l.host { " · " (host) } }
+                                        span { (l.project) " / " (l.experiment) @if let Some(host) = &l.host { " · " span { (host) } } }
                                         span.bad {
                                             @if l.status == "silent" { "last heard " (ago(l.since)) }
                                             @else { "failed " (ago(l.since)) @if let Some(reason) = l.reason.as_deref().filter(|r| !r.is_empty()) { ": " (reason) } }
@@ -968,6 +969,7 @@ pub fn board(b: &crate::board::Board) -> Markup {
                         }
                     }))
                 }
+                (crate::trash::bar(b.stored_bytes))
                 (panel("Projects", "", html! {
                     div.projects {
                         @for p in &b.projects {
@@ -1051,6 +1053,17 @@ pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -
                     }
                 }
                 div.act { button.go { "Save" } a href=(back) { "Cancel" } }
+            }
+            @let address = match back.strip_prefix("/r/") {
+                Some(id) => format!("r/{id}"),
+                None => {
+                    let rest = back.trim_start_matches("/p/");
+                    format!("{}/{rest}", if rest.contains('/') { "e" } else { "p" })
+                }
+            };
+            form.totrash method="post" action=(format!("/edit/trash/{address}")) {
+                button.link.del { "Move to the trash" }
+                span.soft { "It stays there " (crate::trash::DAYS) " days and can be restored from Storage." }
             }
         }
     }

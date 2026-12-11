@@ -22,13 +22,14 @@ pub mod model;
 pub mod page;
 pub mod read;
 pub mod stats;
+pub mod trash;
 pub mod view;
 
 use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, RawQuery, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use db::Db;
 use edit::Outcome;
@@ -56,9 +57,22 @@ pub fn app(app: Arc<App>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/lines", post(post_lines))
-        .route("/api/p/{project}", patch(patch_project))
-        .route("/api/p/{project}/{experiment}", patch(patch_experiment))
-        .route("/api/runs/{id}", patch(patch_run))
+        .route(
+            "/api/p/{project}",
+            patch(patch_project).delete(trash_project),
+        )
+        .route(
+            "/api/p/{project}/{experiment}",
+            patch(patch_experiment).delete(trash_experiment),
+        )
+        .route("/api/runs/{id}", patch(patch_run).delete(trash_run))
+        .route("/api/restore/{kind}/{*rest}", post(api_restore))
+        .route("/api/trash", delete(api_empty))
+        .route("/storage", get(storage_screen))
+        .route("/storage.json", get(storage_json))
+        .route("/edit/trash/{kind}/{*rest}", post(edit_trash))
+        .route("/edit/restore/{kind}/{*rest}", post(edit_restore))
+        .route("/edit/empty", post(edit_empty))
         .route("/api/kit.css", get(assets::kit))
         .route("/", get(board))
         .route("/.json", get(board_json))
@@ -201,6 +215,109 @@ async fn patch_run(
     }
 }
 
+async fn trash_project(State(app): Shared, Path(project): Path<String>) -> Response {
+    answered(trash::trash(&app.db, &trash::Item::Project(&project)).await)
+}
+
+async fn trash_experiment(
+    State(app): Shared,
+    Path((project, experiment)): Path<(String, String)>,
+) -> Response {
+    answered(trash::trash(&app.db, &trash::Item::Experiment(&project, &experiment)).await)
+}
+
+async fn trash_run(State(app): Shared, Path(id): Path<String>) -> Response {
+    answered(trash::trash(&app.db, &trash::Item::Run(&id)).await)
+}
+
+async fn api_restore(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let parts: Vec<&str> = rest.split('/').collect();
+    match trash::Item::from(&kind, &parts) {
+        Some(item) => answered(trash::restore(&app.db, &item).await),
+        None => answered(Ok(Outcome::Missing)),
+    }
+}
+
+async fn api_empty(State(app): Shared) -> Response {
+    shown(
+        trash::empty(&app.db, app.store.as_ref())
+            .await
+            .map(|gone| Json(gone).into_response()),
+    )
+}
+
+async fn storage_screen(State(app): Shared) -> Response {
+    let found = async {
+        let stored = trash::storage(&app.db).await?;
+        let path = vec![("storage".to_string(), String::new())];
+        let frame = frame(&app, "Storage", path, false, false).await?;
+        Ok(view::page(&frame, trash::view(&stored)).into_response())
+    };
+    shown(found.await)
+}
+
+async fn storage_json(State(app): Shared) -> Response {
+    shown(
+        trash::storage(&app.db)
+            .await
+            .map(|stored| Json(stored).into_response()),
+    )
+}
+
+/// The trash button of an editor. It leads back to where the thing was listed.
+async fn edit_trash(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let work = async {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some(item) = trash::Item::from(&kind, &parts) else {
+            return Ok(missing());
+        };
+        let back = match &item {
+            trash::Item::Project(_) => "/".to_string(),
+            trash::Item::Experiment(project, _) => format!("/p/{project}"),
+            trash::Item::Run(id) => match read::run_json(&app.db, id, false).await? {
+                Some(run) => format!(
+                    "/p/{}/{}",
+                    run["project"].as_str().unwrap_or_default(),
+                    run["experiment"].as_str().unwrap_or_default()
+                ),
+                None => return Ok(missing()),
+            },
+        };
+        Ok(match trash::trash(&app.db, &item).await? {
+            Outcome::Missing => missing(),
+            _ => Redirect::to(&back).into_response(),
+        })
+    };
+    shown(work.await)
+}
+
+async fn edit_restore(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+    let work = async {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some(item) = trash::Item::from(&kind, &parts) else {
+            return Ok(missing());
+        };
+        Ok(match trash::restore(&app.db, &item).await? {
+            Outcome::Done => Redirect::to("/storage").into_response(),
+            Outcome::Missing => missing(),
+            Outcome::Refused(words) => {
+                let frame = frame(&app, "Not restored", Vec::new(), false, false).await?;
+                let body = view::page(&frame, view::notice(&words, "/storage"));
+                (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
+            }
+        })
+    };
+    shown(work.await)
+}
+
+async fn edit_empty(State(app): Shared) -> Response {
+    shown(
+        trash::empty(&app.db, app.store.as_ref())
+            .await
+            .map(|_| Redirect::to("/storage").into_response()),
+    )
+}
+
 // ---- screens
 
 async fn frame(
@@ -221,7 +338,8 @@ async fn frame(
 
 async fn board(State(app): Shared) -> Response {
     let found = async {
-        let board = board::board(&app.db).await?;
+        let mut board = board::board(&app.db).await?;
+        board.stored_bytes = trash::total(&app.db).await?;
         let frame = frame(&app, "Board", Vec::new(), !board.live.is_empty(), false).await?;
         Ok(view::page(&frame, view::board(&board)).into_response())
     };
