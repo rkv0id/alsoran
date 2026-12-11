@@ -20,7 +20,7 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 6 of 7, in progress. The service takes lines and shows them as plain HTML: a board,
+Step 6 of 7, on the cluster. The service takes lines and shows them as plain HTML: a board,
 projects, experiments (the variant table, one chart, the run marks, what differs, a page) and
 runs. Up to six ticked runs compare side by side at `/compare?runs=...`. Titles, notes,
 conclusions and pages are written in the browser or over the API. Runs, experiments and projects
@@ -102,7 +102,9 @@ curl -X DELETE      http://127.0.0.1:8080/files/p/brain/plan.pdf
 A page shows its own files by name: `![By task](sketch.png)` for a picture, `[the plan](plan.pdf)`
 for a link, and `<by task.png>` in angle brackets when the name has a space. A file of a run, or
 of another page, goes by its address: `![By task](/files/r/01JEXAMPLE/figures/by_task.svg)`.
-The copy button beside each file puts its exact words on the clipboard. A figure that pastes
+A run's note is a
+small page of the same kind, with its line breaks kept; the notes of projects and experiments
+are plain words. The copy button beside each file puts its exact words on the clipboard. A figure that pastes
 `/api/kit.css` into its own style block follows the screens' look and the reader's theme. The same address again replaces the file. 20 MB a
 file; 200 files a run, 100 a page, 200 MB each. What a run sent goes only with its run, and a
 file added by hand cannot take its name.

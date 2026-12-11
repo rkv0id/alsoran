@@ -108,6 +108,16 @@ pub(crate) fn panel(title: &str, hint: &str, body: Markup) -> Markup {
     }
 }
 
+/// A command or a path that may break after a slash, so a long one wraps between its parts.
+fn by_slash(text: &str) -> Markup {
+    html! {
+        @for (at, part) in text.split_inclusive('/').enumerate() {
+            @if at > 0 { wbr; }
+            (part)
+        }
+    }
+}
+
 /// Percent-encodes a query value.
 fn enc(text: &str) -> String {
     let mut out = String::new();
@@ -290,7 +300,7 @@ pub fn files_panel(f: &Files) -> Markup {
                 details.say {
                     summary { "On a page" }
                     @if f.address.starts_with("r/") {
-                        p { "A page shows a run's file by its address: " code { "![caption](/files/r/…/name.svg)" } ". The copy button gives each file's exact words." }
+                        p { "This run's note, or any page, shows a file by its address: " code { "![caption](/files/r/…/name.svg)" } ". The copy button gives each file's exact words." }
                     } @else {
                         p { "This page shows its own files by name: " code { "![caption](name.svg)" } " for a picture, " code { "[words](name.pdf)" } " for a link, " code { "<my name.svg>" } " when the name has a space. The copy button gives each file's exact words." }
                     }
@@ -406,7 +416,7 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                         (grid(e))
                         a href=(format!("{}#runs", link(e, ask, &[("runs", Some("1"))]))) { "List the runs" }
                     }))
-                    (panel("What differs", &format!("across {} runs", c.runs), differs(e)))
+                    (panel("What differs", &format!("across {} run{}", c.runs, if c.runs == 1 { "" } else { "s" }), differs(e)))
                     (files_panel(files))
                 }
             }
@@ -789,10 +799,13 @@ pub fn run(run: &Value, around: &Around, files: &Files) -> Markup {
                         }
                     }
                     @if let Some(reason) = text(run, "reason") { div.cmd { (reason) } }
-                    @if let Some(command) = text(run, "command") { div.cmd { (command) } }
+                    @if let Some(command) = text(run, "command") { div.cmd { (by_slash(command)) } }
                 }))
                 (panel("Note", "from the run or from you", html! {
-                    @match text(run, "note") { Some(note) => { p.soft.pre { (note) } }, None => { p.small { "No note." } } }
+                    @match text(run, "note") {
+                        Some(note) => { div.md { (PreEscaped(crate::page::note(note, &format!("/files/r/{id}/")))) } },
+                        None => { p.small { "No note." } },
+                    }
                     form.acts method="post" action=(format!("/edit/r/{id}/aside")) {
                         a href=(format!("/edit/r/{id}")) { "Edit" }
                         @let aside = run["set_aside"] == true;
@@ -1063,6 +1076,10 @@ pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -
                         span {
                             "At most " (num(f.limit as f64)) " characters."
                             @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file: ![caption](name.svg). The copy button beside a file gives its exact words. HTML is shown as text." }
+                            @if f.name == "note" {
+                                @if back.starts_with("/r/") { " Markdown, with line breaks kept. The copy button beside a file gives its exact words." }
+                                @else { " Plain words, as lists show them. Links and figures go on the page." }
+                            }
                         }
                     }
                 }

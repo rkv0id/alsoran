@@ -7,11 +7,21 @@ use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
 
 /// `files`: the address the page's own files are served under, ending in a slash.
 pub fn render(markdown: &str, files: &str) -> String {
+    turn(markdown, files, false)
+}
+
+/// A run's note: a small page whose line breaks stay where they were typed.
+pub fn note(markdown: &str, files: &str) -> String {
+    turn(markdown, files, true)
+}
+
+fn turn(markdown: &str, files: &str, keep_breaks: bool) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
     let mut dropped = 0; // links and images left out, so their closing tags are left out too
     let events = Parser::new_ext(markdown, options).filter_map(|event| match event {
         Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
+        Event::SoftBreak if keep_breaks => Some(Event::HardBreak),
         Event::Start(Tag::Link {
             link_type,
             dest_url,
@@ -117,6 +127,18 @@ mod tests {
         assert!(
             html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && html.contains("&lt;iframe")
         );
+    }
+
+    #[test]
+    fn a_note_keeps_its_lines_and_links_its_run_s_files() {
+        let html = note(
+            "first\n[hello.txt](/files/r/01A/hello.txt)\n![loss](loss.svg)",
+            "/files/r/01A/",
+        );
+        assert_eq!(html.matches("<br").count(), 2);
+        assert!(html.contains("<a href=\"/files/r/01A/hello.txt\">hello.txt</a>"));
+        assert!(html.contains("src=\"/files/r/01A/loss.svg\""));
+        assert!(!render("first\nsecond", "/f/").contains("<br"));
     }
 
     #[test]

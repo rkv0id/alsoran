@@ -33,6 +33,7 @@ a:hover { text-decoration: underline; }
 a:focus-visible { outline: 2px solid var(--flow); outline-offset: 2px; }
 h1, h2, p { margin: 0; }
 .soft { color: var(--soft); }
+p { overflow-wrap: anywhere; min-width: 0; }
 .nw { white-space: nowrap; }
 .grow { flex: 1; }
 
@@ -287,6 +288,7 @@ button.link:hover { text-decoration: underline; }
 .md li:has(> input) { list-style: none; margin-left: -20px; }
 .md li input { margin: 0 7px 0 0; accent-color: var(--flow); }
 .md img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); background: var(--bg); }
+.md img + br { display: none; }
 .md code { font: 12.5px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--faint); padding: 0 4px; }
 .md pre code { border: 0; padding: 0; background: none; }
 .md td, .md th { height: auto; padding: 4px 6px; text-align: left; white-space: normal; border-top: 1px solid var(--line); }
