@@ -213,7 +213,7 @@ details[open] > summary { padding-bottom: 10px; }
 .bin b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bin span { display: block; font-size: 13px; color: var(--soft); }
 .say form { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 13px; padding-top: 2px; }
-.totrash { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.totrash { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; font-size: 14px; }
 button.link.del { color: var(--red); }
 .store > span > span { margin-left: auto; }
 .stor td.l { max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
@@ -299,7 +299,8 @@ button.link:hover { text-decoration: underline; }
 .kv.fl > div { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; align-items: center; gap: 8px; }
 .kv.fl.rm > div { grid-template-columns: minmax(0, 1fr) auto 16px 10px; }
 .kv.fl > div > a { font-weight: 500; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fl form { display: flex; }
+.kv.fl > div > a.del { overflow: visible; font-weight: 600; color: var(--red); text-align: right; }
+.kv.fl > div > a.del:hover { text-decoration: none; }
 .del { color: var(--red); line-height: 1; }
 .cp { display: flex; padding: 1px; border: 0; background: none; color: var(--soft); cursor: pointer; }
 .cp[hidden] { display: none; }

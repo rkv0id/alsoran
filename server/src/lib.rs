@@ -102,7 +102,10 @@ pub fn app(app: Arc<App>) -> Router {
                 limits::FILE_BYTES as usize + 1024 * 1024,
             )),
         )
-        .route("/edit/unfile/{kind}/{*rest}", post(file_unfile))
+        .route(
+            "/edit/unfile/{kind}/{*rest}",
+            get(file_unfile_ask).post(file_unfile),
+        )
         .route("/a/{file}", get(assets::asset))
         .route("/favicon.svg", get(assets::favicon))
         .fallback(|| async { missing() })
@@ -945,6 +948,40 @@ async fn file_upload(
     };
     let done = work.await;
     file_done(&app, done, &file_screen(&kind, &rest)).await
+}
+
+/// The × of a file added by hand leads here first: removal is at once and for good, so it
+/// takes a second click.
+async fn file_unfile_ask(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+) -> Response {
+    let back = file_screen(&kind, &rest);
+    let work = async {
+        let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
+        let held = files::list(&app.db, &owner)
+            .await
+            .map_err(|e| Refusal::Store(e.to_string()))?;
+        match held.iter().find(|file| file.path == path) {
+            None => Err(Refusal::Missing),
+            Some(file) if file.by_run => Err(Refusal::Rule(
+                StatusCode::CONFLICT,
+                "a file a run sent goes only with its run".into(),
+            )),
+            Some(_) => Ok(path),
+        }
+    };
+    match work.await {
+        Ok(path) => {
+            let found = async {
+                let frame = frame(&app, "Remove a file", Vec::new(), false, false).await?;
+                let action = format!("/edit/unfile/{kind}/{rest}");
+                Ok(view::page(&frame, view::remove_file(&path, &action, &back)).into_response())
+            };
+            shown(found.await)
+        }
+        Err(refusal) => file_done(&app, Err(refusal), &back).await,
+    }
 }
 
 async fn file_unfile(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {

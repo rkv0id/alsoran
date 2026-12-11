@@ -277,9 +277,7 @@ pub fn files_panel(f: &Files) -> Markup {
                             span.nw { (crate::files::size(file.bytes)) }
                             button.cp type="button" hidden data-copy=(page_words(&f.address, file)) title="Copy its words for a page" aria-label=(format!("Copy the page words for {}", file.path)) { (PreEscaped(COPY_ICONS)) }
                             @if !file.by_run {
-                                form method="post" action=(format!("/edit/unfile/{}/{}", f.address, crate::page::encode(&file.path))) {
-                                    button.link.del title=(format!("Remove {}", file.path)) aria-label=(format!("Remove {}", file.path)) { "×" }
-                                }
+                                a.del href=(format!("/edit/unfile/{}/{}", f.address, crate::page::encode(&file.path))) title=(format!("Remove {}", file.path)) aria-label=(format!("Remove {}", file.path)) { "×" }
                             }
                         }
                     }
@@ -307,6 +305,17 @@ pub fn files_panel(f: &Files) -> Markup {
 }
 
 /// A plain page for a form that was refused.
+/// The second click before a file added by hand goes: it does not pass through the trash.
+pub fn remove_file(path: &str, action: &str, back: &str) -> Markup {
+    html! {
+        main.list {
+            h1 { "Remove this file?" }
+            p { b { (path) } " goes at once and for good. Files do not pass through the trash." }
+            form.totrash method="post" action=(action) { button.link.del { "Remove for good" } a href=(back) { "Keep it" } }
+        }
+    }
+}
+
 pub fn notice(words: &str, back: &str) -> Markup {
     html! { main.list { h1 { "Not saved" } p.refused { (words) "." } p { a href=(back) { "Back" } } } }
 }
