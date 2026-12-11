@@ -20,14 +20,16 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 2 of 7. The service takes lines and gives a run back as JSON. The Rust core and the Python
-wrapper write a run to a local file and send it in the background. No screens or files yet.
+Step 3 of 7. The service takes lines, and shows an experiment and a run as plain HTML: the
+variant table, one chart, the run marks, what differs. The Rust core and the Python wrapper
+write a run to a local file and send it in the background. No files, pages or editing yet.
 
 | Folder | Holds |
 |---|---|
-| `server/` | The service. |
+| `server/` | The service and its screens. |
 | `core/` | The run side, a Rust crate: local file first, sent in the background. |
 | `python/` | The Python wrapper around the core. |
+| `demo/` | Made-up experiments to look at the screens with. |
 
 ## Use
 
@@ -51,11 +53,14 @@ later. Any other language posts the same lines to `/api/lines`; `check.sh` shows
 
 ```sh
 export ALSORAN_DATABASE_URL=postgres://alsoran@127.0.0.1:5433/alsoran
-ALSORAN_LISTEN=127.0.0.1:8080 cargo run --release
+ALSORAN_LISTEN=127.0.0.1:8080 ALSORAN_TIMEZONE=Europe/Amsterdam cargo run --release
+python3 demo/seed.py            # made-up experiments, then open http://127.0.0.1:8080
 ./check.sh                      # a run goes in and comes back
 ./check-outage.sh               # the tracker goes away mid-run; a replay fills the gap
 python3 bench/load.py http://127.0.0.1:8080 "$(pgrep -x alsoran)"
 ```
+
+Every screen also answers as JSON at its address plus `.json`.
 
 ## Test
 

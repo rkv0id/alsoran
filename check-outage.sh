@@ -40,6 +40,7 @@ PY
 RUN=$!
 sleep 3
 kill "$SERVER"
+wait "$SERVER" 2>/dev/null || true
 echo "2. 3 s in, the tracker is stopped"
 wait "$RUN"
 echo "3. the run ended with exit code $?; left behind: $(ls "$DIR" | grep -c ndjson) file"
