@@ -1,11 +1,27 @@
 use alsoran_server::db::Db;
+use alsoran_server::App;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let url = std::env::var("ALSORAN_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://alsoran@localhost/alsoran".into());
-    let listen = std::env::var("ALSORAN_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let setting =
+        |name: &str, otherwise: &str| std::env::var(name).unwrap_or_else(|_| otherwise.into());
+    let url = setting(
+        "ALSORAN_DATABASE_URL",
+        "postgres://alsoran@localhost/alsoran",
+    );
+    let listen = setting("ALSORAN_LISTEN", "0.0.0.0:8080");
+    let mut zone = setting("ALSORAN_TIMEZONE", "UTC");
+
+    // Take the port first: a second copy on the same port stops here, with one plain line.
+    let listener = match tokio::net::TcpListener::bind(&listen).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("alsoran: cannot listen on {listen}: {error}");
+            std::process::exit(1);
+        }
+    };
 
     let db = Db::new(url);
     // The database may come up after the service. Keep trying; never crash-loop.
@@ -13,12 +29,13 @@ async fn main() {
         eprintln!("alsoran: waiting for the database: {error}");
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+    if !db.knows_zone(&zone).await {
+        eprintln!("alsoran: Postgres does not know the time zone {zone:?}; times are shown in UTC");
+        zone = "UTC".into();
+    }
 
-    let listener = tokio::net::TcpListener::bind(&listen)
-        .await
-        .unwrap_or_else(|error| panic!("cannot listen on {listen}: {error}"));
-    eprintln!("alsoran: listening on {listen}");
-    axum::serve(listener, alsoran_server::app(db))
+    eprintln!("alsoran: listening on {listen}, times in {zone}");
+    axum::serve(listener, alsoran_server::app(Arc::new(App { db, zone })))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

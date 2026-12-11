@@ -10,13 +10,17 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
     let mut client = Q::new(&conn.client, &mut conn.cache);
     let Some(r) = client
         .query_opt(
-            "select r.id, p.name, e.name, r.variant, r.repeat, r.status, r.reason, \
+            concat!(
+                "select r.id, p.name, e.name, r.variant, r.repeat, ",
+                status_sql!(),
+                ", r.reason, \
              extract(epoch from r.started)::float8, extract(epoch from r.ended)::float8, \
              extract(epoch from r.last_seen)::float8, r.next_line, r.host, r.env, r.commit_id, \
              r.dirty, r.command, r.data_version, r.config, r.config_hash, r.note, r.set_aside, \
              r.refused \
              from run r join experiment e on e.id = r.experiment join project p on p.id = e.project \
-             where r.id = $1 and r.deleted is null",
+             where r.id = $1 and r.deleted is null"
+            ),
             &[&id],
         )
         .await?

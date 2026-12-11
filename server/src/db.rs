@@ -45,6 +45,20 @@ impl Db {
         done
     }
 
+    /// True when Postgres knows the time zone by that name.
+    pub async fn knows_zone(&self, zone: &str) -> bool {
+        match self.reader().await {
+            Ok(guard) => {
+                let client = &guard.as_ref().expect("connected").client;
+                client
+                    .query_one("select now() at time zone $1", &[&zone])
+                    .await
+                    .is_ok()
+            }
+            Err(_) => false,
+        }
+    }
+
     pub async fn writer(&self) -> Result<Guard<'_>, Error> {
         self.ensure(&self.write).await
     }

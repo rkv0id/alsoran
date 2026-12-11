@@ -1,0 +1,709 @@
+//! The screens, as plain HTML from the server. No script is needed to read them.
+
+use crate::assets;
+use crate::chart::{self, Line};
+use crate::model::{self, Around, Ask, Experiment, Listed, Variant};
+use crate::stats::{ago, decimals, duration, fixed, natural, num, plus_minus, signed, Stat};
+use maud::{html, Markup, PreEscaped, DOCTYPE};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// What every screen has around it.
+pub struct Frame {
+    pub title: String,
+    /// The path in the top bar: words, and where they lead.
+    pub path: Vec<(String, String)>,
+    /// Running and silent runs, everywhere.
+    pub live: (i64, i64),
+    /// Reload every 30 s: something on this screen is still running.
+    pub refresh: bool,
+}
+
+pub fn page(frame: &Frame, body: Markup) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (frame.title) " · alsoran" }
+                link rel="icon" type="image/svg+xml" href="/favicon.svg";
+                link rel="stylesheet" href=(assets::CSS_HREF.as_str());
+                @if frame.refresh { meta http-equiv="refresh" content="30"; }
+            }
+            body {
+                header.bar {
+                    a.wm href="/" aria-label="alsoran: all experiments" { (PreEscaped(assets::WORDMARK)) }
+                    i.rule {}
+                    nav.path {
+                        @for (i, (words, href)) in frame.path.iter().enumerate() {
+                            @if i > 0 { span { "/" } }
+                            @if i + 1 == frame.path.len() { span.here { (words) } } @else { a href=(href) { (words) } }
+                        }
+                    }
+                    span.grow {}
+                    @if frame.live.0 > 0 { span.st { (mark("running", 10)) (frame.live.0) b { " running" } } }
+                    @if frame.live.1 > 0 { span.st.bad { (mark("silent", 10)) (frame.live.1) b { " silent" } } }
+                }
+                (body)
+            }
+        }
+    }
+}
+
+/// The state of a run as a small shape: shape and colour both tell it.
+pub fn mark(kind: &str, size: u32) -> Markup {
+    let shape = match kind {
+        "running" => r#"<circle cx="5" cy="5" r="4.5"/>"#,
+        "finished" => r#"<rect x=".5" y=".5" width="9" height="9"/>"#,
+        "failed" => r#"<path d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"/>"#,
+        "silent" => r#"<circle cx="5" cy="5" r="3.6"/>"#,
+        "replaced" => r#"<rect x="1" y="1" width="8" height="8"/>"#,
+        _ => r#"<path d="M1.5 5H8.5"/>"#,
+    };
+    let class = if matches!(
+        kind,
+        "running" | "finished" | "failed" | "silent" | "replaced"
+    ) {
+        kind
+    } else {
+        "aside"
+    };
+    PreEscaped(format!(
+        r#"<svg class="m m-{class}" width="{size}" height="{size}" viewBox="0 0 10 10" aria-hidden="true">{shape}</svg>"#
+    ))
+}
+
+fn marks(runs: i64, running: i64, failed: i64, silent: i64) -> Markup {
+    html! {
+        span.marks {
+            span { (runs) @if runs == 1 { " run" } @else { " runs" } }
+            @if running > 0 { span.st title="running" { (mark("running", 10)) (running) } }
+            @if failed > 0 { span.st.bad title="failed" { (mark("failed", 10)) (failed) } }
+            @if silent > 0 { span.st.bad title="silent" { (mark("silent", 10)) (silent) } }
+        }
+    }
+}
+
+fn swatch(colour: Option<usize>) -> Markup {
+    let (class, dashed) = chart::class(colour);
+    html! { i.sw.(class).dash[dashed] {} }
+}
+
+fn panel(title: &str, hint: &str, body: Markup) -> Markup {
+    html! {
+        section.panel {
+            header { h2 { (title) } span.hint { (hint) } }
+            (body)
+        }
+    }
+}
+
+/// Percent-encodes a query value.
+fn enc(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The experiment's address with its current choices, and some of them changed.
+fn link(e: &Experiment, ask: &Ask, change: &[(&str, Option<&str>)]) -> String {
+    let mut pairs = [
+        ("sort", (e.sort != "variant").then(|| e.sort.clone())),
+        ("dir", e.down.then(|| "down".to_string())),
+        (
+            "curve",
+            ask.curve
+                .clone()
+                .filter(|c| e.curves.iter().any(|k| k.key == *c)),
+        ),
+        ("split", e.split.as_ref().map(|s| s.key.clone())),
+        ("runs", ask.runs.as_ref().map(|_| "1".to_string())),
+    ];
+    for (name, value) in change {
+        if let Some(pair) = pairs.iter_mut().find(|p| p.0 == *name) {
+            pair.1 = value.map(str::to_string);
+        }
+    }
+    let query: Vec<String> = pairs
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={}", enc(v))))
+        .collect();
+    let path = format!("/p/{}/{}", e.project, e.name);
+    if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", query.join("&"))
+    }
+}
+
+/// A column heading that sorts: smallest first, then largest first on a second press.
+fn sorter(e: &Experiment, ask: &Ask, id: &str, words: &str) -> Markup {
+    let on = e.sort == id;
+    let href = if on && !e.down {
+        link(e, ask, &[("dir", Some("down"))])
+    } else {
+        link(e, ask, &[("sort", Some(id)), ("dir", None)])
+    };
+    html! { a href=(href) { (words) @if on { @if e.down { " ↓" } @else { " ↑" } } } }
+}
+
+fn cell(stat: Option<&Stat>) -> String {
+    stat.map_or_else(|| "–".into(), plus_minus)
+}
+
+fn with_unit(words: &str, unit: Option<&String>) -> String {
+    match unit.filter(|u| !u.is_empty()) {
+        Some(unit) => format!("{words}, {unit}"),
+        None => words.to_string(),
+    }
+}
+
+pub fn experiment(e: &Experiment, ask: &Ask) -> Markup {
+    let c = &e.counts;
+    html! {
+        main.exp {
+            div.main {
+                div.head {
+                    div.row {
+                        h1 { (e.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&e.name)) }
+                        (marks(c.runs as i64, c.running as i64, c.failed as i64, c.silent as i64))
+                    }
+                    @if let Some(note) = e.note.as_deref().filter(|n| !n.is_empty()) { p.soft { (note) } }
+                    @if let Some(conclusion) = e.conclusion.as_deref().filter(|n| !n.is_empty()) {
+                        p.concl { b { "Conclusion" } (conclusion) }
+                    }
+                }
+                @if e.variants.is_empty() {
+                    section.panel { p.empty { "No runs yet." } }
+                } @else {
+                    (table(e, ask))
+                    @if let Some(chart) = &e.chart {
+                        section.panel {
+                            header {
+                                h2 { (with_unit(&chart.key, chart.unit.as_ref())) }
+                                span.hint { "line: mean of the variant · band: spread over repeats" }
+                            }
+                            (chart::lines(&chart.key, &chart.series.iter().map(|s| {
+                                let (class, dashed) = chart::class(s.colour);
+                                Line { name: s.variant.clone(), class, dashed, points: s.points.clone(), thin: s.live.clone() }
+                            }).collect::<Vec<_>>(), chart.x, chart.y, true))
+                            div.legend {
+                                @for s in chart.series.iter().filter(|s| s.colour.is_some()) {
+                                    span { (swatch(s.colour)) (s.variant) }
+                                }
+                                @let grey = chart.series.iter().filter(|s| s.colour.is_none()).count();
+                                @if grey > 0 { span { (swatch(None)) (grey) " more" } }
+                                @if chart.series.iter().any(|s| !s.live.is_empty()) { span { "thin: still running" } }
+                                span.grow {}
+                                span { (chart.x_label.as_deref().filter(|x| !x.is_empty()).unwrap_or("x")) }
+                            }
+                        }
+                    }
+                    details.panel.tight.runs #runs open[ask.runs.is_some()] {
+                        summary { (c.runs) @if c.runs == 1 { " run" } @else { " runs" } ", one by one" }
+                        (run_list(e))
+                    }
+                }
+            }
+            @if !e.variants.is_empty() {
+                aside.side {
+                    @if !e.curves.is_empty() {
+                        (panel("Chart", "one curve at a time", html! {
+                            div.pick {
+                                @for curve in &e.curves {
+                                    @let on = e.chart.as_ref().is_some_and(|c| c.key == curve.key);
+                                    a.on[on] href=(link(e, ask, &[("curve", Some(&curve.key))])) {
+                                        b { (with_unit(&curve.key, curve.unit.as_ref())) }
+                                        @if let Some(x) = curve.x_label.as_deref().filter(|x| !x.is_empty()) { span { "by " (x) } }
+                                    }
+                                }
+                            }
+                        }))
+                    }
+                    (panel("Runs", "variant × repeat", html! {
+                        (grid(e))
+                        a href=(format!("{}#runs", link(e, ask, &[("runs", Some("1"))]))) { "List the runs" }
+                    }))
+                    (panel("What differs", &format!("across {} runs", c.runs), differs(e)))
+                }
+            }
+        }
+    }
+}
+
+fn table(e: &Experiment, ask: &Ask) -> Markup {
+    let focus = e.focus;
+    let has_base = e.variants.iter().any(|v| v.baseline);
+    // The shared scale of the little plots: every row's mean and spread fits.
+    let reach = |v: &Variant, sign: f64| {
+        focus
+            .and_then(|f| v.cells[f].as_ref())
+            .map(|s| s.mean + sign * s.sd.unwrap_or(0.0))
+    };
+    let low = e
+        .variants
+        .iter()
+        .filter_map(|v| reach(v, -1.0))
+        .fold(f64::INFINITY, f64::min);
+    let high = e
+        .variants
+        .iter()
+        .filter_map(|v| reach(v, 1.0))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let (from, to, _) = crate::stats::ticks(low, high, 4);
+    let scale = (from, to);
+    let base = e
+        .variants
+        .iter()
+        .find(|v| v.baseline)
+        .and_then(|v| focus.and_then(|f| v.cells[f].as_ref()))
+        .map(|s| s.mean);
+    let others: Vec<usize> = (0..e.columns.len())
+        .filter(|i| Some(*i) != focus)
+        .take(5)
+        .collect();
+    html! {
+        section.panel.tight {
+            div.ctl {
+                span { "mean ± spread over repeats · finished runs only" }
+                span {
+                    @if !e.repeat_keys.is_empty() {
+                        "split by "
+                        @for (i, key) in e.repeat_keys.iter().enumerate() {
+                            @if i > 0 { " · " }
+                            @if e.split.as_ref().is_some_and(|s| s.key == *key) {
+                                b { (key) } " " a href=(link(e, ask, &[("split", None)])) { "off" }
+                            } @else {
+                                a href=(link(e, ask, &[("split", Some(key))])) { (key) }
+                            }
+                        }
+                    }
+                    @if let Some(baseline) = &e.baseline {
+                        @if !e.repeat_keys.is_empty() { " · " }
+                        "baseline: " b { (baseline) }
+                    }
+                }
+            }
+            div.scroll { table {
+                thead { tr {
+                    th.l { (sorter(e, ask, "variant", "variant")) }
+                    @if let Some(split) = &e.split {
+                        @for value in split.values.iter().take(12) { th { (split.key) " " (value) } }
+                        @if split.values.len() > 12 { th { "+" (split.values.len() - 12) } }
+                    } @else {
+                        @if let Some(f) = focus {
+                            th.plot { div { span { (num(scale.0)) } span { (num(scale.1)) } } }
+                            th.on { (sorter(e, ask, &e.columns[f].id, &with_unit(&e.columns[f].label, e.columns[f].unit.as_ref()))) }
+                            @if has_base { th { "vs baseline" } }
+                        }
+                        @for (place, i) in others.iter().enumerate() {
+                            th.x.(format!("x{}", place + 1)) { (sorter(e, ask, &e.columns[*i].id, &with_unit(&e.columns[*i].label, e.columns[*i].unit.as_ref()))) }
+                        }
+                    }
+                    th.on[e.sort == "n"] { (sorter(e, ask, "n", "n")) }
+                    th.time.on[e.sort == "time"] { (sorter(e, ask, "time", "time")) }
+                } }
+                tbody {
+                    @for v in &e.variants { tr {
+                        td.l.name title=(v.name) { (swatch(v.colour)) (v.name) }
+                        @if let Some(split) = &e.split {
+                            @for (i, _) in split.values.iter().enumerate().take(12) { td { (cell(v.split.get(i).and_then(|s| s.as_ref()))) } }
+                            @if split.values.len() > 12 { td {} }
+                        } @else {
+                            @if let Some(f) = focus {
+                                td.plot { (chart::whisker(v.cells[f].as_ref(), scale, base)) }
+                                td.on { (cell(v.cells[f].as_ref())) }
+                                @if has_base {
+                                    td.soft {
+                                        @if v.baseline { "baseline" }
+                                        @else if let Some(diff) = v.diffs.get(f).and_then(|d| d.as_ref()) {
+                                            @match diff.percent {
+                                                Some(p) => { span title=(signed(diff.value)) { (signed(if p.abs() >= 10.0 { p.round() } else { (p * 10.0).round() / 10.0 })) "%" } },
+                                                None => { (signed(diff.value)) },
+                                            }
+                                        } @else { "–" }
+                                    }
+                                }
+                            }
+                            @for (place, i) in others.iter().enumerate() {
+                                td.x.(format!("x{}", place + 1)) { (cell(v.cells[*i].as_ref())) }
+                            }
+                        }
+                        td.soft { (v.counted) @if v.counted != v.slots { " of " (v.slots) } }
+                        td.soft.time { (v.seconds.map_or_else(|| "–".into(), duration)) }
+                    } }
+                }
+            } }
+            @if e.columns.len() > 1 {
+                // Columns a narrow screen hides stay within reach as links.
+                div.more.phone[others.len() <= 2].narrow[(3..=5).contains(&others.len())] {
+                    span { @if e.split.is_some() { "showing" } @else { "sort by" } }
+                    @for column in &e.columns {
+                        @let on = focus.is_some_and(|f| e.columns[f].id == column.id);
+                        a.on[on] href=(link(e, ask, &[("sort", Some(&column.id)), ("dir", None)])) { (column.label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mark_words(mark: &str) -> &str {
+    match mark {
+        "finished" => "counts",
+        "replaced" => "replaced by a rerun",
+        "aside" => "set aside",
+        other => other,
+    }
+}
+
+/// Every run as a mark, a row per variant.
+fn grid(e: &Experiment) -> Markup {
+    let c = &e.counts;
+    let all_failed = e.runs.iter().filter(|r| r.mark == "failed").count();
+    let all_silent = e.runs.iter().filter(|r| r.mark == "silent").count();
+    let legend = [
+        ("finished", c.counted, "done"),
+        ("running", c.running, "running"),
+        ("failed", all_failed, "failed"),
+        ("silent", all_silent, "silent"),
+        (
+            "replaced",
+            c.replaced,
+            if c.replaced == 1 { "rerun" } else { "reruns" },
+        ),
+        ("aside", c.aside, "set aside"),
+    ];
+    html! {
+        div.grid {
+            @for v in &e.variants {
+                div title=(v.name) {
+                    (swatch(v.colour))
+                    div.cells {
+                        @for run in runs_of(e, &v.name) {
+                            a href=(format!("/r/{}", run.id)) title=(format!("{} · {}", if run.label.is_empty() { &run.variant } else { &run.label }, mark_words(run.mark))) { (mark(run.mark, 14)) }
+                        }
+                    }
+                }
+            }
+        }
+        div.legend {
+            @for (kind, count, words) in legend {
+                @if count > 0 { span { (mark(kind, 9)) (count) " " (words) } }
+            }
+        }
+    }
+}
+
+/// A variant's runs, by repeat and then by start.
+fn runs_of<'a>(e: &'a Experiment, variant: &str) -> Vec<&'a model::RunRow> {
+    let mut own: Vec<_> = e.runs.iter().filter(|r| r.variant == variant).collect();
+    own.sort_by(|a, b| {
+        natural(&a.label, &b.label).then(
+            a.started
+                .partial_cmp(&b.started)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
+    own
+}
+
+fn differs(e: &Experiment) -> Markup {
+    let d = &e.differs;
+    let list = |keys: &[String]| {
+        if keys.is_empty() {
+            "nothing".to_string()
+        } else {
+            keys.join(", ")
+        }
+    };
+    html! {
+        div.kv {
+            div { span { "between variants" } span.hot[!d.between.is_empty()] { (list(&d.between)) } }
+            div { span { "inside a variant" } span.hot[!d.inside.is_empty()] { (list(&d.inside)) } }
+            div {
+                span { "commit" }
+                @match d.commits.as_slice() {
+                    [] => { span.soft { "not recorded" } },
+                    [one] => { span { (one) @if d.dirty == 0 { ", clean" } @else { b { ", " (d.dirty) " dirty" } } } },
+                    many => { b { "mixed: " (many.join(", ")) @if d.dirty > 0 { ", " (d.dirty) " dirty" } } },
+                }
+            }
+            @match d.data.as_slice() {
+                [] => {},
+                [one] => { div { span { "data" } span { (one) } } },
+                many => { div { span { "data" } b { "mixed: " (many.join(", ")) } } },
+            }
+            div {
+                span { "the same" }
+                span { (d.same) @if d.same == 1 { " setting" } @else { " settings" } @if !d.hosts.is_empty() { ", " (d.hosts.len()) @if d.hosts.len() == 1 { " host" } @else { " hosts" } } }
+            }
+        }
+    }
+}
+
+fn run_list(e: &Experiment) -> Markup {
+    let place: BTreeMap<&str, usize> = e
+        .variants
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.name.as_str(), i))
+        .collect();
+    let mut runs: Vec<_> = e.runs.iter().collect();
+    runs.sort_by(|a, b| {
+        place[a.variant.as_str()]
+            .cmp(&place[b.variant.as_str()])
+            .then_with(|| natural(&a.label, &b.label))
+            .then(
+                a.started
+                    .partial_cmp(&b.started)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    // The sorted metric first, then the others, as in the table above.
+    let columns: Vec<usize> = e
+        .focus
+        .into_iter()
+        .chain((0..e.columns.len()).filter(|i| Some(*i) != e.focus))
+        .take(5)
+        .collect();
+    // One count of decimals per column, so the figures line up.
+    let places: Vec<usize> = columns
+        .iter()
+        .map(|i| {
+            e.runs
+                .iter()
+                .filter_map(|r| r.values[*i])
+                .map(decimals)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    html! {
+        div.scroll { table {
+            thead { tr {
+                th.mk {} th.l { "run" } th.l { "repeat" }
+                @for (place, i) in columns.iter().enumerate() { th.x[place > 0] { (e.columns[*i].label) } }
+                th.when { "started" } th { "time" } th.l.x { "state" }
+            } }
+            tbody {
+                @for run in runs { tr.dim[matches!(run.mark, "replaced" | "aside")] {
+                    td.mk title=(mark_words(run.mark)) { (mark(run.mark, 10)) }
+                    td.l.id { a href=(format!("/r/{}", run.id)) { (run.variant) } }
+                    td.l { (run.label) }
+                    @for (place, i) in columns.iter().enumerate() { td.x[place > 0] { (run.values[*i].map_or_else(|| "–".into(), |v| fixed(v, places[place]))) } }
+                    td.when { (run.when.as_deref().unwrap_or("–")) }
+                    td { (run.seconds.map_or_else(|| "–".into(), duration)) }
+                    td.l.x { (mark_words(run.mark)) }
+                } }
+            }
+        } }
+    }
+}
+
+fn text<'a>(run: &'a Value, key: &str) -> Option<&'a str> {
+    run[key].as_str().filter(|t| !t.is_empty())
+}
+
+pub fn run(run: &Value, around: &Around) -> Markup {
+    let status = text(run, "status").unwrap_or("running");
+    let repeat = model::words(Some(&run["repeat"]).filter(|r| !r.is_null()));
+    let variant = text(run, "variant").unwrap_or("default");
+    let seconds = run["started"]
+        .as_f64()
+        .zip(run["ended"].as_f64())
+        .map(|(s, e)| e - s);
+    let late = run["ended"]
+        .as_f64()
+        .zip(run["last_seen"].as_f64())
+        .is_some_and(|(ended, seen)| seen - ended > 60.0);
+    let env = &run["env"];
+    let hardware: Vec<String> = [
+        env["gpus"]
+            .as_array()
+            .and_then(|g| g.first())
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        env["gpus"]
+            .as_array()
+            .is_none()
+            .then(|| env["cpu"].as_str().map(str::to_string))
+            .flatten(),
+        env["memory_gb"]
+            .as_f64()
+            .map(|gb| format!("{}\u{a0}GB", num(gb))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut config = BTreeMap::new();
+    if !run["config"].is_null() {
+        model::flatten("", &run["config"], &mut config, 0);
+    }
+    let vary = config
+        .keys()
+        .filter(|k| around.varying.contains(*k))
+        .count();
+    let empty = serde_json::Map::new();
+    let numbers = run["numbers"].as_object().unwrap_or(&empty);
+    let curves = run["curves"].as_object().unwrap_or(&empty);
+    let id = text(run, "id").unwrap_or("");
+    html! {
+        main.run {
+            div.title {
+                div {
+                    h1 { (variant) @if !repeat.is_empty() { " · " (repeat) } }
+                    span.soft { "run " (id.chars().take(10).collect::<String>()) @if !around.when.is_empty() { " · " (around.when) } }
+                }
+                div.chips {
+                    @if let Some(seconds) = seconds { span.chip { (duration(seconds)) } }
+                    @if run["set_aside"] == true { span.chip { "set aside" } }
+                    span.chip.solid.bad[matches!(status, "failed" | "silent")] { (status) }
+                }
+            }
+            div.col {
+                (panel("Provenance", "for the record", html! {
+                    div.kv {
+                        @if let Some(commit) = text(run, "commit") {
+                            div { span { "commit" } span { (commit.chars().take(7).collect::<String>()) @match run["dirty"].as_bool() { Some(true) => { b { ", dirty" } }, Some(false) => { ", clean" }, None => {} } } }
+                        }
+                        @if let Some(data) = text(run, "data") { div { span { "data" } span { (data) } } }
+                        @if let Some(host) = text(run, "host") { div { span { "host" } span { (host) } } }
+                        @if !hardware.is_empty() { div { span { "hardware" } span { (hardware.join(" · ")) } } }
+                        @if let Some(hash) = text(run, "config_hash") { div { span { "config hash" } span { (hash.chars().take(8).collect::<String>()) } } }
+                        @if let Some(sdk) = env["sdk"].as_str() { div { span { "sdk" } span { (sdk) } } }
+                        div {
+                            span { "lines" }
+                            span { (num(run["lines"].as_f64().unwrap_or(0.0))) " received" @if let Some(refused) = run["refused"].as_i64().filter(|r| *r > 0) { b { ", " (refused) " refused" } } }
+                        }
+                        div {
+                            span { "ended" }
+                            span {
+                                @match status {
+                                    "running" => { "not yet" },
+                                    "silent" => { "no word since " (ago(seconds_since(run))) },
+                                    said => { "said " (said) @if late { ", arrived late" } @else { ", on time" } },
+                                }
+                            }
+                        }
+                    }
+                    @if let Some(reason) = text(run, "reason") { div.cmd { (reason) } }
+                    @if let Some(command) = text(run, "command") { div.cmd { (command) } }
+                }))
+                (panel("Note", "from the run", html! {
+                    @match text(run, "note") { Some(note) => { p.soft { (note) } }, None => { p.small { "No note." } } }
+                }))
+            }
+            div.col {
+                section.panel.tight.nums {
+                    table {
+                        thead { tr { th.l { "number or curve" } th { "last" } th { "min" } th { "max" } } }
+                        tbody {
+                            @for (key, value) in numbers {
+                                tr { td.l { (key) } td.v { (value.as_f64().map_or_else(|| "–".into(), num)) } td {} td {} }
+                            }
+                            @for (key, curve) in curves {
+                                tr {
+                                    td.l { (key) }
+                                    td.v { (curve["last"].as_f64().map_or_else(|| "–".into(), num)) }
+                                    td.soft { (curve["min"].as_f64().map_or_else(|| "–".into(), num)) }
+                                    td.soft { (curve["max"].as_f64().map_or_else(|| "–".into(), num)) }
+                                }
+                            }
+                            @if numbers.is_empty() && curves.is_empty() { tr { td.l.soft colspan="4" { "Nothing sent yet." } } }
+                        }
+                    }
+                }
+                div.two {
+                    @for (key, curve) in curves.iter().take(12) {
+                        @let meta = around.curves.iter().find(|c| c.key == *key);
+                        @let points: Vec<(f64, f64, Option<f64>)> = curve["xs"].as_array().into_iter().flatten().zip(curve["ys"].as_array().into_iter().flatten()).filter_map(|(x, y)| Some((x.as_f64()?, y.as_f64()?, None))).collect();
+                        @if !points.is_empty() {
+                            @let xs = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+                            @let ys = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+                            (panel(&with_unit(key, meta.and_then(|m| m.unit.as_ref())), &meta.and_then(|m| m.x_label.as_deref()).filter(|x| !x.is_empty()).map(|x| format!("by {x}")).unwrap_or_default(),
+                                chart::lines(key, &[Line { name: "this run".into(), class: "c0", dashed: false, points, thin: Vec::new() }], xs, ys, false)))
+                        }
+                    }
+                }
+                @if curves.len() > 12 { p.small { "The first 12 curves are drawn. All " (curves.len()) " are in the table." } }
+            }
+            div.col {
+                (panel("Config", &if config.is_empty() { String::new() } else { format!("{vary} of {} vary", config.len()) }, html! {
+                    @if config.is_empty() { p.small { "No config sent." } } @else {
+                        div.kv {
+                            @for (key, value) in &config {
+                                div { span { (key) } span.hot[around.varying.contains(key)] { (value) } }
+                            }
+                        }
+                        @if vary > 0 { span.small { "Bright: varies inside this experiment." } }
+                    }
+                }))
+            }
+        }
+    }
+}
+
+fn seconds_since(run: &Value) -> f64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    run["last_seen"].as_f64().map_or(0.0, |seen| now - seen)
+}
+
+/// Experiments, the latest first.
+pub fn list(heading: &str, rows: &[Listed], with_project: bool) -> Markup {
+    html! {
+        main.list {
+            h1 { (heading) }
+            @if rows.is_empty() {
+                section.panel {
+                    p { "Nothing here yet. A first run takes four lines:" }
+                    pre { "import alsoran\n\nrun = alsoran.start(project=\"scratch\", experiment=\"first\")\nrun.log(1, loss=0.5)\nrun.finish()" }
+                }
+            } @else {
+                section.panel.tight.rows {
+                    @for row in rows {
+                        a href=(format!("/p/{}/{}", row.project, row.name)) style=(if std::ptr::eq(row, &rows[0]) { "border-top:0" } else { "" }) {
+                            div {
+                                div.t { (row.title.as_deref().filter(|t| !t.is_empty()).unwrap_or(&row.name)) @if with_project { span { (row.project) } } }
+                                div.s {
+                                    @let conclusion = row.conclusion.as_deref().filter(|c| !c.is_empty());
+                                    @if conclusion.is_none() { span.open { "open" } }
+                                    @match (conclusion, row.note.as_deref().filter(|n| !n.is_empty())) {
+                                        (Some(conclusion), _) => { span { (conclusion) } },
+                                        (None, Some(note)) => { span.soft { (note) } },
+                                        _ => { span.soft { "No note, no conclusion yet." } },
+                                    }
+                                }
+                            }
+                            (marks(row.runs, row.running, row.failed, row.silent))
+                            span.ago { (row.quiet.map_or_else(String::new, ago)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn missing_page() -> Markup {
+    let frame = Frame {
+        title: "Nothing here".into(),
+        path: Vec::new(),
+        live: (0, 0),
+        refresh: false,
+    };
+    page(
+        &frame,
+        html! { main.list { h1 { "Nothing at this address" } p { a href="/" { "All experiments" } } } },
+    )
+}
