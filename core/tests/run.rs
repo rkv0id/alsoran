@@ -258,12 +258,23 @@ fn a_log_call_is_cheap() {
 }
 
 /// True when the tracker under test has a file store. Without one, file tests skip.
+/// The question is put the way a run would put it: a file for a run that exists. A run that
+/// does not exist is refused the same way with or without a store.
 fn files_on(url: &str) -> bool {
-    let answer = ureq::get(format!("{url}/files/r/nobody/x"))
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = format!(
+        "probe-{}-{}",
+        std::process::id(),
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let start =
+        format!(r#"{{"run":"{id}","n":0,"t":"start","project":"probe","experiment":"files"}}"#);
+    ureq::post(format!("{url}/api/lines")).send(start).unwrap();
+    let answer = ureq::put(format!("{url}/files/r/{id}/probe.txt"))
         .config()
         .http_status_as_error(false)
         .build()
-        .call()
+        .send("x")
         .unwrap();
     if answer.status().as_u16() == 503 {
         eprintln!("skipped: the tracker has no file store");
