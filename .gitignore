@@ -1,1 +1,6 @@
 /target
+.venv/
+__pycache__/
+.pytest_cache/
+# maturin develop puts the built module beside the Python sources
+/python/alsoran/*.so

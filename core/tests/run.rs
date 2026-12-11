@@ -1,0 +1,254 @@
+//! Runs against a real tracker. Set ALSORAN_TEST_URL (a running alsoran) to run these tests.
+
+use alsoran::{object, replay, Options, Run, Value};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+/// A port nothing listens on.
+const NOWHERE: &str = "http://127.0.0.1:9";
+
+fn tracker() -> Option<String> {
+    let url = std::env::var("ALSORAN_TEST_URL").ok();
+    if url.is_none() {
+        eprintln!("skipped: ALSORAN_TEST_URL is not set");
+    }
+    url
+}
+
+fn dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("alsoran-test-{tag}-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn options(tag: &str, url: Option<&str>, dir: &Path) -> Options {
+    Options {
+        variant: Some("lookahead-4".into()),
+        repeat: Some(object([("seed", json!(7))])),
+        config: Some(object([("lookahead", json!(4))])),
+        // An empty address means "no tracker", whatever ALSORAN_URL says.
+        url: Some(url.unwrap_or("").to_string()),
+        dir: Some(dir.to_path_buf()),
+        ..Options::new("tests", format!("core-{tag}"))
+    }
+}
+
+fn read(url: &str, id: &str) -> Option<Value> {
+    let mut answer = ureq::get(format!("{url}/r/{id}.json?points=1"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .unwrap();
+    (answer.status().as_u16() == 200)
+        .then(|| serde_json::from_str(&answer.body_mut().read_to_string().unwrap()).unwrap())
+}
+
+fn files(dir: &Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn a_run_reaches_the_tracker_and_leaves_no_file() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("through");
+    let run = Run::start(options("through", Some(&url), &dir));
+    let id = run.id().to_string();
+    for step in 0..1000 {
+        run.log(
+            f64::from(step),
+            &[("loss", 1.0 / f64::from(step + 1)), ("accuracy", 0.5)],
+        );
+    }
+    run.number("mistakes", 207.0);
+    run.note("first note");
+    run.finish();
+
+    let stats = run.stats();
+    assert_eq!(stats.lines, 2004);
+    assert_eq!(stats.sent, 2004);
+    let got = read(&url, &id).unwrap();
+    assert_eq!(got["status"], "finished");
+    assert_eq!(got["variant"], "lookahead-4");
+    assert_eq!(got["repeat"]["seed"], 7);
+    assert_eq!(got["config"]["lookahead"], 4);
+    assert_eq!(got["numbers"]["mistakes"], 207.0);
+    assert_eq!(got["curves"]["loss"]["points"], 1000);
+    assert_eq!(got["curves"]["loss"]["last"], 0.001);
+    assert_eq!(got["note"], "first note");
+    assert_eq!(got["refused"], 0);
+    assert!(got["env"]["cpus"].as_u64().unwrap() >= 1);
+    assert!(got["command"].as_str().unwrap().contains("run-"));
+    assert_eq!(files(&dir), 0);
+}
+
+#[test]
+fn with_no_address_the_file_is_all_there_is_and_a_replay_sends_it() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("file-only");
+    let run = Run::start(options("file-only", None, &dir));
+    let id = run.id().to_string();
+    for step in 0..100 {
+        run.point("loss", f64::from(step), 0.5);
+    }
+    let before = Instant::now();
+    run.finish();
+    assert!(
+        before.elapsed() < Duration::from_secs(1),
+        "nothing to wait for"
+    );
+    assert_eq!(run.stats().sent, 0);
+    assert!(read(&url, &id).is_none());
+
+    // The file is plain numbered lines: one curl could send it.
+    let text = std::fs::read_to_string(dir.join(format!("{id}.ndjson"))).unwrap();
+    for (n, line) in text.lines().enumerate() {
+        let line: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(line["n"], n);
+        assert_eq!(line["run"], id.as_str());
+    }
+    assert_eq!(text.lines().count(), 102);
+
+    let done = replay(&url, &dir);
+    assert_eq!((done.files, done.lines, done.left), (1, 102, 0));
+    let got = read(&url, &id).unwrap();
+    assert_eq!(got["status"], "finished");
+    assert_eq!(got["curves"]["loss"]["points"], 100);
+    assert_eq!(files(&dir), 0);
+}
+
+#[test]
+fn a_tracker_that_is_away_costs_the_run_nothing_but_five_seconds_at_the_end() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("away");
+    let run = Run::start(options("away", Some(NOWHERE), &dir));
+    let id = run.id().to_string();
+    let logging = Instant::now();
+    for step in 0..100_000 {
+        run.point("loss", f64::from(step), 0.5);
+    }
+    assert!(
+        logging.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        logging.elapsed()
+    );
+    let ending = Instant::now();
+    run.finish();
+    let waited = ending.elapsed();
+    assert!(
+        waited >= Duration::from_secs(4) && waited < Duration::from_secs(6),
+        "{waited:?}"
+    );
+    assert_eq!(run.stats().sent, 0);
+
+    let gone = replay(NOWHERE, &dir);
+    assert_eq!((gone.files, gone.left), (0, 1));
+    let done = replay(&url, &dir);
+    assert_eq!((done.files, done.lines, done.left), (1, 100_002, 0));
+    let got = read(&url, &id).unwrap();
+    assert_eq!(got["status"], "finished");
+    assert_eq!(got["lines"], 100_002);
+    assert_eq!(files(&dir), 0);
+}
+
+#[test]
+fn what_a_killed_run_left_is_sent_once_and_only_what_is_missing() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("killed");
+    let id = format!(
+        "KILLED{}",
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut lines = vec![
+        json!({"run": id, "n": 0, "t": "start", "project": "tests", "experiment": "core-killed"}),
+    ];
+    for n in 1..=50 {
+        lines.push(json!({"run": id, "n": n, "t": "point", "key": "loss", "x": n, "y": 0.5}));
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+
+    // The tracker already has the first 21 lines; the run died before the rest went out.
+    let first: String = text
+        .lines()
+        .take(21)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    ureq::post(format!("{url}/api/lines")).send(first).unwrap();
+    // The last line was cut short by the kill.
+    std::fs::write(
+        dir.join(format!("{id}.ndjson")),
+        format!("{text}{{\"run\":\"{id}\",\"n\":51,\"t\":\"po"),
+    )
+    .unwrap();
+
+    let done = replay(&url, &dir);
+    assert_eq!((done.files, done.lines, done.left), (1, 30, 0));
+    let got = read(&url, &id).unwrap();
+    assert_eq!(got["status"], "running");
+    assert_eq!(got["lines"], 51);
+    assert_eq!(got["curves"]["loss"]["points"], 50);
+    assert_eq!(files(&dir), 0);
+}
+
+#[test]
+fn a_replay_leaves_a_live_run_alone() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("live");
+    let run = Run::start(options("live", None, &dir));
+    run.point("loss", 1.0, 0.5);
+    let done = replay(&url, &dir);
+    assert_eq!((done.files, done.lines, done.left), (0, 0, 0));
+    assert_eq!(files(&dir), 1);
+    assert!(read(&url, run.id()).is_none());
+    run.finish();
+}
+
+#[test]
+fn a_value_that_is_not_a_number_is_counted_not_fatal() {
+    let Some(url) = tracker() else { return };
+    let dir = dir("nan");
+    let run = Run::start(options("nan", Some(&url), &dir));
+    run.point("loss", 1.0, 0.5);
+    run.point("loss", 2.0, f64::NAN);
+    run.point("loss", 3.0, 0.25);
+    run.fail("loss went to NaN\nsecond line");
+    let got = read(&url, run.id()).unwrap();
+    assert_eq!(got["status"], "failed");
+    assert_eq!(got["reason"], "loss went to NaN");
+    assert_eq!(got["curves"]["loss"]["points"], 2);
+    assert_eq!(got["refused"], 1);
+}
+
+#[test]
+fn a_run_that_cannot_write_its_file_does_nothing_quietly() {
+    let run = Run::start(Options {
+        dir: Some(PathBuf::from("/proc/alsoran-cannot-exist")),
+        url: Some(String::new()),
+        ..Options::new("tests", "core-nowhere")
+    });
+    run.point("loss", 1.0, 0.5);
+    run.finish();
+    assert_eq!(run.stats().lines, 0);
+}
+
+#[test]
+fn a_log_call_is_cheap() {
+    let dir = dir("speed");
+    let run = Run::start(options("speed", None, &dir));
+    let started = Instant::now();
+    for step in 0..1_000_000 {
+        run.point("loss", f64::from(step), 0.5);
+    }
+    let each = started.elapsed().as_nanos() / 1_000_000;
+    run.finish();
+    eprintln!("a log call: {each} ns");
+    assert!(each < 5_000, "{each} ns");
+}

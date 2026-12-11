@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "alsoran"
+version = "0.1.0"
+description = "The run side of alsoran, a very light experiment tracker."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+authors = [{ name = "Rami Kader" }]
+
+[tool.maturin]
+module-name = "alsoran._core"
+profile = "wheel"

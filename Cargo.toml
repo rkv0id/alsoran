@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["server"]
+members = ["server", "core", "python"]
+# The Python wrapper is built by maturin, which knows how to link against Python.
+default-members = ["server", "core"]
 
 [profile.release]
 opt-level = 3
@@ -8,3 +10,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The Python wheel. A fault must unwind, so it can be caught before it reaches the interpreter.
+[profile.wheel]
+inherits = "release"
+panic = "unwind"
