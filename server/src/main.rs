@@ -64,6 +64,15 @@ async fn main() {
     if let Some(own) = &own {
         let _ = alsoran_server::OWN_URL.set(own.clone());
     }
+    match std::env::var("ALSORAN_GRAFANA_URL") {
+        Ok(pattern) if pattern.starts_with("http://") || pattern.starts_with("https://") => {
+            let _ = alsoran_server::GRAFANA_URL.set(pattern);
+        }
+        Ok(pattern) if !pattern.is_empty() => {
+            eprintln!("alsoran: ALSORAN_GRAFANA_URL is not a web address; runs get no link")
+        }
+        _ => {}
+    }
     let messages = if telegram.is_some() {
         "Telegram on"
     } else {

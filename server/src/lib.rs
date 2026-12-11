@@ -159,6 +159,38 @@ async fn own_origin(request: Request, next: Next) -> Response {
 /// carries may not be the name the browser used; the own address is.
 pub static OWN_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The Grafana address pattern, when it is set (ALSORAN_GRAFANA_URL). A run links to it with
+/// `{host}`, `{from}` and `{to}` filled in.
+pub static GRAFANA_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A run's link into Grafana: the pattern with the run's host and its time window, a minute
+/// wider on each side, in milliseconds as Grafana reads them. A run still going ends at `now`.
+/// None when the pattern asks for a host the run did not send.
+pub fn grafana_link(
+    pattern: &str,
+    host: Option<&str>,
+    started: f64,
+    ended: Option<f64>,
+) -> Option<String> {
+    if pattern.contains("{host}") && host.is_none_or(str::is_empty) {
+        return None;
+    }
+    let from = ((started - 60.0) * 1000.0).max(0.0) as u64;
+    let to = match ended {
+        Some(ended) => (((ended + 60.0) * 1000.0) as u64).to_string(),
+        None => "now".to_string(),
+    };
+    Some(
+        pattern
+            .replace(
+                "{host}",
+                &page::encode(host.unwrap_or_default()).replace('/', "%2F"),
+            )
+            .replace("{from}", &from.to_string())
+            .replace("{to}", &to),
+    )
+}
+
 /// True for a request that changes something and says it comes from somewhere else.
 pub fn foreign(method: &Method, origin: Option<&str>, host: Option<&str>) -> bool {
     foreign_for(method, origin, host, None)

@@ -443,3 +443,30 @@ fn a_change_is_taken_only_from_alsoran_itself() {
         own
     ));
 }
+
+#[test]
+fn a_run_links_to_grafana_by_host_and_time_window() {
+    use alsoran_server::grafana_link;
+    let pattern = "https://grafana.example/d/nodes?var-node={host}&from={from}&to={to}";
+    // A minute wider on each side, in milliseconds.
+    assert_eq!(
+        grafana_link(pattern, Some("node 1"), 1_000.0, Some(2_000.5)).as_deref(),
+        Some("https://grafana.example/d/nodes?var-node=node%201&from=940000&to=2060500")
+    );
+    // A run still going ends at now.
+    assert!(grafana_link(pattern, Some("n"), 1_000.0, None)
+        .unwrap()
+        .ends_with("&to=now"));
+    // No host, and the pattern asks for one: no link. A pattern without a host still links.
+    assert_eq!(grafana_link(pattern, None, 1_000.0, None), None);
+    assert_eq!(
+        grafana_link(
+            "https://g/d/heavy?from={from}&to={to}",
+            None,
+            30.0,
+            Some(31.0)
+        )
+        .as_deref(),
+        Some("https://g/d/heavy?from=0&to=91000")
+    );
+}

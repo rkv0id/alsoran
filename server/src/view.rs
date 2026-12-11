@@ -108,6 +108,16 @@ pub(crate) fn panel(title: &str, hint: &str, body: Markup) -> Markup {
     }
 }
 
+/// The run's link into Grafana, when the pattern is set.
+fn charts(run: &Value) -> Option<String> {
+    crate::grafana_link(
+        crate::GRAFANA_URL.get()?,
+        text(run, "host"),
+        run["started"].as_f64()?,
+        run["ended"].as_f64(),
+    )
+}
+
 /// A command or a path that may break after a slash, so a long one wraps between its parts.
 fn by_slash(text: &str) -> Markup {
     html! {
@@ -780,6 +790,7 @@ pub fn run(run: &Value, around: &Around, files: &Files) -> Markup {
                         }
                         @if let Some(data) = text(run, "data") { div { span { "data" } span { (data) } } }
                         @if let Some(host) = text(run, "host") { div { span { "host" } span { (host) } } }
+                        @if let Some(href) = charts(run) { div { span { "Grafana" } span { a href=(href) rel="noreferrer" { "over this run" } } } }
                         @if !hardware.is_empty() { div { span { "hardware" } span { (hardware.join(" · ")) } } }
                         @if let Some(hash) = text(run, "config_hash") { div { span { "config hash" } span { (hash.chars().take(8).collect::<String>()) } } }
                         @if let Some(sdk) = env["sdk"].as_str() { div { span { "sdk" } span { (sdk) } } }
