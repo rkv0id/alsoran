@@ -20,9 +20,12 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 3 of 7. The service takes lines, and shows an experiment and a run as plain HTML: the
-variant table, one chart, the run marks, what differs. The Rust core and the Python wrapper
-write a run to a local file and send it in the background. No files, pages or editing yet.
+Step 4 of 7, first part. The service takes lines and shows them as plain HTML: a board, projects,
+experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Titles,
+notes, conclusions and pages are written in the browser or over the API. The Rust core and the
+Python wrapper write a run to a local file and send it in the background. Files come next.
+
+Not released yet: the crate, the wheel and the image come with the first version.
 
 | Folder | Holds |
 |---|---|
@@ -60,7 +63,13 @@ python3 demo/seed.py            # made-up experiments, then open http://127.0.0.
 python3 bench/load.py http://127.0.0.1:8080 "$(pgrep -x alsoran)"
 ```
 
-Every screen also answers as JSON at its address plus `.json`.
+Every screen also answers as JSON at its address plus `.json`, and an experiment as markdown at
+`.md`. What the browser can write, the API can:
+
+```sh
+curl -X PATCH http://127.0.0.1:8080/api/p/brain/lookahead-sweep -H 'Content-Type: application/json' \
+  -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead"}'
+```
 
 ## Test
 

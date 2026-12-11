@@ -139,5 +139,44 @@ def bare():
         run("scratch", "sdk-smoke-gleam", "default", None, None, {}, {"round trips": 100 + i}, ago=11 * 24 * 60 + i, minutes=0.4)
 
 
+def write(path, **fields):
+    """What a person or an agent writes: over the API, the same as in the browser."""
+    request = urllib.request.Request(URL + path, json.dumps(fields).encode(), {"Content-Type": "application/json"}, method="PATCH")
+    with urllib.request.urlopen(request) as answer:
+        json.load(answer)
+
+
+BRAIN = """A model that keeps learning from every example it sees, one at a time. Each experiment here asks one question about it.
+
+## Open questions
+
+- [ ] Wider memory with lookahead 4
+- [ ] Does it hold on the hard task set?
+- [x] Lookahead at all
+
+## Kept so far
+
+| setting | value | effect |
+|---|---|---|
+| lookahead | 4 | 21% fewer mistakes |
+| replay | 1 in 8 | 9% fewer |
+| step size | 0.05 | none |
+
+## Rules
+
+12 repeats per variant. The baseline is the tuned opponent, on the same data version.
+"""
+SWEEP = """**Next.** Try lookahead 4 with the wider memory.
+
+Lookahead 8 costs 40% more time than 4 and is not better on any seed but two. The spread at 4 is also the smallest.
+
+1. Rerun seed 8 of lookahead 8 with more memory.
+2. Read `mistakes per 100` at 500 examples as well: the order is already settled there.
+"""
+
 sweep(), wide(), live(), bare()
+write("/api/p/brain", note="live-learning model, lab work", page=BRAIN)
+write("/api/p/stakehouse-lab", note="new models before they go live")
+write("/api/p/brain/lookahead-sweep", baseline="no lookahead", page=SWEEP,
+      conclusion="Lookahead 4 makes 21% fewer mistakes than none. 8 buys nothing more.")
 print(f"sent {count} runs to {URL}")
