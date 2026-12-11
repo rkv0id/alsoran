@@ -1,0 +1,33 @@
+# Every push: format, lint, and every test, run the way dev/test.sh runs them on the laptop.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --release --all-targets -- -D warnings
+      - name: Postgres, named as on the laptop
+        run: |
+          docker run -d --name alsoran-pg -e POSTGRES_USER=alsoran -e POSTGRES_HOST_AUTH_METHOD=trust -p 5433:5432 postgres:18
+          until docker exec alsoran-pg pg_isready -U alsoran; do sleep 1; done
+      - name: A throwaway file store
+        run: dev/store.sh
+      - name: The Python side's tools
+        run: python -m venv python/.venv && python/.venv/bin/pip install --quiet maturin pytest
+      - name: Every test
+        run: dev/test.sh

@@ -1,0 +1,12 @@
+target
+.git
+.github
+**/.venv
+**/__pycache__
+**/.pytest_cache
+python/alsoran/*.so
+dev/store.env
+dev/garage.toml
+assets
+bench
+demo

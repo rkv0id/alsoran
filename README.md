@@ -20,14 +20,15 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 5 of 7. The service takes lines and shows them as plain HTML: a board, projects,
-experiments (the variant table, one chart, the run marks, what differs, a page) and runs. Up to
-six ticked runs compare side by side at `/compare?runs=...`. Titles, notes, conclusions and pages
-are written in the browser or over the API. Runs, experiments and projects hold files, kept in
-an S3 store. Deleting moves to the trash; `/storage` shows what is stored and restores. Once a
-minute it tells Telegram what went silent or quiet and empties what the trash has held 30 days.
-The Rust core and the Python wrapper write a run to a local file and send it in the background.
-Putting it on the cluster and the first release come next.
+Step 6 of 7, in progress. The service takes lines and shows them as plain HTML: a board,
+projects, experiments (the variant table, one chart, the run marks, what differs, a page) and
+runs. Up to six ticked runs compare side by side at `/compare?runs=...`. Titles, notes,
+conclusions and pages are written in the browser or over the API. Runs, experiments and projects
+hold files, kept in an S3 store. Deleting moves to the trash; `/storage` shows what is stored and
+restores. Once a minute it tells Telegram what went silent or quiet and empties what the trash
+has held 30 days. The Rust core and the Python wrapper write a run to a local file and send it in
+the background, over HTTP or HTTPS. A version tag builds the image (`Dockerfile`,
+`.github/workflows/release.yaml`).
 
 Not released yet: the crate, the wheel and the image come with the first version.
 
