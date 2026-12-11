@@ -648,24 +648,23 @@ async fn thin(
             hi: hi.get(i).copied().unwrap_or(ys[i]),
         }));
     }
-    let joined: Vec<Slot> = slots
-        .chunks_exact(2)
-        .map(|pair| Slot {
-            x: (pair[0].x + pair[1].x) / 2.0,
-            y: (pair[0].y + pair[1].y) / 2.0,
-            lo: pair[0].lo.min(pair[1].lo),
-            hi: pair[0].hi.max(pair[1].hi),
+    let (pairs, odd) = slots.as_chunks::<2>();
+    let joined: Vec<Slot> = pairs
+        .iter()
+        .map(|[a, b]| Slot {
+            x: (a.x + b.x) / 2.0,
+            y: (a.y + b.y) / 2.0,
+            lo: a.lo.min(b.lo),
+            hi: a.hi.max(b.hi),
         })
         .collect();
-    if let [.., odd] = slots.as_slice() {
-        if slots.len() % 2 == 1 {
-            // It came before whatever is waiting: its points go in first.
-            let later = std::mem::take(pending);
-            let weight = f64::from(stride);
-            pending.add(stride, odd.x * weight, odd.y * weight, odd.lo, odd.hi);
-            if later.n > 0 {
-                pending.add(later.n, later.sum_x, later.sum_y, later.lo, later.hi);
-            }
+    if let [odd] = odd {
+        // It came before whatever is waiting: its points go in first.
+        let later = std::mem::take(pending);
+        let weight = f64::from(stride);
+        pending.add(stride, odd.x * weight, odd.y * weight, odd.lo, odd.hi);
+        if later.n > 0 {
+            pending.add(later.n, later.sum_x, later.sum_y, later.lo, later.hi);
         }
     }
     q.execute(
