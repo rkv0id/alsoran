@@ -402,7 +402,65 @@ fn collect(curves: &mut Curves, p: Point) -> bool {
     entry.0.len() > before
 }
 
+/// One kept stretch of a curve: where it is, its mean, its lowest and its highest value.
+#[derive(Clone, Copy)]
+struct Slot {
+    x: f64,
+    y: f64,
+    lo: f64,
+    hi: f64,
+}
+
+/// The points of a stretch that is not full yet. It waits in the curve's own row.
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    n: i32,
+    sum_x: f64,
+    sum_y: f64,
+    lo: f64,
+    hi: f64,
+}
+
+impl Pending {
+    fn add(&mut self, n: i32, sum_x: f64, sum_y: f64, lo: f64, hi: f64) {
+        if self.n == 0 {
+            (self.lo, self.hi) = (lo, hi);
+        } else {
+            (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
+        }
+        self.n += n;
+        self.sum_x += sum_x;
+        self.sum_y += sum_y;
+    }
+
+    fn take(&mut self) -> Slot {
+        let n = f64::from(self.n.max(1));
+        let slot = Slot {
+            x: self.sum_x / n,
+            y: self.sum_y / n,
+            lo: self.lo,
+            hi: self.hi,
+        };
+        *self = Pending::default();
+        slot
+    }
+}
+
+/// How many stretches a curve may hold before neighbours are joined. A curve kept whole holds
+/// two numbers a point; a thinned one holds four a stretch, so it gets half as many.
+fn most(stride: i32) -> usize {
+    if stride == 1 {
+        L::CURVE_POINTS
+    } else {
+        L::CURVE_POINTS / 2
+    }
+}
+
 /// Adds points to a curve. Returns false when the run already has too many curves.
+///
+/// A short curve is kept whole. Past the limit, neighbours are joined two by two, again and
+/// again as it grows: each kept stretch then stands for `stride` points and holds their mean,
+/// their lowest and their highest, so a spike never leaves the curve.
 async fn append(
     q: &mut Tx<'_, '_>,
     run: &str,
@@ -416,46 +474,65 @@ async fn append(
     }
     let row = q
         .query_opt(
-            "select n, stride, seen, vmin, vmax from curve where run = $1 and key = $2 for update",
+            "select n, stride, seen, vmin, vmax, pn, px, py, plo, phi from curve \
+             where run = $1 and key = $2 for update",
             &[&run, &key],
         )
         .await?;
-    let (mut n, mut stride, mut seen, mut lo, mut hi): (i32, i32, i64, Option<f64>, Option<f64>) =
-        match row {
-            Some(r) => (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)),
-            None => {
-                let count: i64 = q
-                    .query_one("select count(*) from curve where run = $1", &[&run])
-                    .await?
-                    .get(0);
-                if count >= L::CURVES {
-                    return Ok(false);
-                }
-                ensure(q, st, key, "curve").await?;
-                q.execute(
-                    "insert into curve (run, key) values ($1, $2)",
-                    &[&run, &key],
-                )
-                .await?;
-                (0, 1, 0, None, None)
+    let (mut n, mut stride, mut seen, mut lo, mut hi): (i32, i32, i64, Option<f64>, Option<f64>);
+    let mut pending = Pending::default();
+    match row {
+        Some(r) => {
+            (n, stride, seen, lo, hi) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
+            pending = Pending {
+                n: r.get(5),
+                sum_x: r.get(6),
+                sum_y: r.get(7),
+                lo: r.get::<_, Option<f64>>(8).unwrap_or(0.0),
+                hi: r.get::<_, Option<f64>>(9).unwrap_or(0.0),
+            };
+        }
+        None => {
+            let count: i64 = q
+                .query_one("select count(*) from curve where run = $1", &[&run])
+                .await?
+                .get(0);
+            if count >= L::CURVES {
+                return Ok(false);
             }
-        };
+            ensure(q, st, key, "curve").await?;
+            q.execute(
+                "insert into curve (run, key) values ($1, $2)",
+                &[&run, &key],
+            )
+            .await?;
+            (n, stride, seen, lo, hi) = (0, 1, 0, None, None);
+        }
+    }
 
-    // Last, min and max follow every point sent, kept or not.
-    let mut kept_x = Vec::new();
-    let mut kept_y = Vec::new();
-    for (i, (x, y)) in xs.iter().zip(ys).enumerate() {
+    // Last, min and max follow every point sent, whatever is kept.
+    let mut kept = Vec::new();
+    for (x, y) in xs.iter().zip(ys) {
         lo = Some(lo.map_or(*y, |v| v.min(*y)));
         hi = Some(hi.map_or(*y, |v| v.max(*y)));
-        if (seen + i as i64) % i64::from(stride) == 0 {
-            kept_x.push(*x);
-            kept_y.push(*y);
+        if stride == 1 {
+            kept.push(Slot {
+                x: *x,
+                y: *y,
+                lo: *y,
+                hi: *y,
+            });
+        } else {
+            pending.add(1, *x, *y, *y, *y);
+            if pending.n >= stride {
+                kept.push(pending.take());
+            }
         }
     }
     seen += xs.len() as i64;
     let last = ys[ys.len() - 1];
 
-    if !kept_x.is_empty() {
+    if !kept.is_empty() {
         let tail = q
             .query_opt(
                 "select no, cardinality(xs) from chunk where run = $1 and key = $2 \
@@ -469,71 +546,137 @@ async fn append(
             no = tail.get(0);
             let have = tail.get::<_, i32>(1) as usize;
             if have < L::CHUNK {
-                off = (L::CHUNK - have).min(kept_x.len());
-                let (cx, cy) = (&kept_x[..off], &kept_y[..off]);
-                q.execute(
-                    "update chunk set xs = xs || $4, ys = ys || $5 \
-                     where run = $1 and key = $2 and no = $3",
-                    &[&run, &key, &no, &cx, &cy],
-                )
-                .await?;
+                off = (L::CHUNK - have).min(kept.len());
+                put(q, run, key, no, &kept[..off], stride > 1, true).await?;
             }
         }
-        while off < kept_x.len() {
-            let end = (off + L::CHUNK).min(kept_x.len());
+        while off < kept.len() {
+            let end = (off + L::CHUNK).min(kept.len());
             no += 1;
-            let (cx, cy) = (&kept_x[off..end], &kept_y[off..end]);
-            q.execute(
-                "insert into chunk (run, key, no, xs, ys) values ($1, $2, $3, $4, $5)",
-                &[&run, &key, &no, &cx, &cy],
-            )
-            .await?;
+            put(q, run, key, no, &kept[off..end], stride > 1, false).await?;
             off = end;
         }
-        n += kept_x.len() as i32;
+        n += kept.len() as i32;
     }
-    while n as usize >= L::CURVE_POINTS {
-        n = thin(q, run, key).await?;
+    while n as usize >= most(stride) {
+        n = thin(q, run, key, stride, &mut pending).await?;
         stride *= 2;
     }
     q.execute(
-        "update curve set n = $3, stride = $4, seen = $5, vlast = $6, vmin = $7, vmax = $8 \
-         where run = $1 and key = $2",
-        &[&run, &key, &n, &stride, &seen, &last, &lo, &hi],
+        "update curve set n = $3, stride = $4, seen = $5, vlast = $6, vmin = $7, vmax = $8, \
+         pn = $9, px = $10, py = $11, plo = $12, phi = $13 where run = $1 and key = $2",
+        &[
+            &run,
+            &key,
+            &n,
+            &stride,
+            &seen,
+            &last,
+            &lo,
+            &hi,
+            &pending.n,
+            &pending.sum_x,
+            &pending.sum_y,
+            &pending.lo,
+            &pending.hi,
+        ],
     )
     .await?;
     Ok(true)
 }
 
-/// Drops every second stored point of a curve. Returns how many are left.
-async fn thin(q: &mut Tx<'_, '_>, run: &str, key: &str) -> Result<i32, Error> {
+/// Writes stretches into one chunk: added to it, or as a new one. A curve kept whole stores
+/// no lowest and highest, since each point is its own.
+async fn put(
+    q: &mut Tx<'_, '_>,
+    run: &str,
+    key: &str,
+    no: i32,
+    slots: &[Slot],
+    ranged: bool,
+    add: bool,
+) -> Result<(), Error> {
+    let xs: Vec<f64> = slots.iter().map(|s| s.x).collect();
+    let ys: Vec<f64> = slots.iter().map(|s| s.y).collect();
+    let lo: Option<Vec<f64>> = ranged.then(|| slots.iter().map(|s| s.lo).collect());
+    let hi: Option<Vec<f64>> = ranged.then(|| slots.iter().map(|s| s.hi).collect());
+    if add && !ranged {
+        q.execute(
+            "update chunk set xs = xs || $4, ys = ys || $5 where run = $1 and key = $2 and no = $3",
+            &[&run, &key, &no, &xs, &ys],
+        )
+        .await?;
+        return Ok(());
+    }
+    let statement = if add {
+        // A chunk from before stretches had a range counts each point as its own.
+        "update chunk set lo = coalesce(lo, ys) || $6, hi = coalesce(hi, ys) || $7, \
+         xs = xs || $4, ys = ys || $5 where run = $1 and key = $2 and no = $3"
+    } else {
+        "insert into chunk (run, key, no, xs, ys, lo, hi) values ($1, $2, $3, $4, $5, $6, $7)"
+    };
+    q.execute(statement, &[&run, &key, &no, &xs, &ys, &lo, &hi])
+        .await?;
+    Ok(())
+}
+
+/// Joins a curve's stretches two by two. Returns how many are left. An odd one out goes back
+/// to wait with the points that have no full stretch yet, so every kept stretch stands for
+/// the same number of points.
+async fn thin(
+    q: &mut Tx<'_, '_>,
+    run: &str,
+    key: &str,
+    stride: i32,
+    pending: &mut Pending,
+) -> Result<i32, Error> {
     let rows = q
         .query(
-            "select xs, ys from chunk where run = $1 and key = $2 order by no",
+            "select xs, ys, coalesce(lo, ys), coalesce(hi, ys) from chunk \
+             where run = $1 and key = $2 order by no",
             &[&run, &key],
         )
         .await?;
-    let mut xs: Vec<f64> = Vec::new();
-    let mut ys: Vec<f64> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
     for row in rows {
-        xs.extend(row.get::<_, Vec<f64>>(0));
-        ys.extend(row.get::<_, Vec<f64>>(1));
+        let (xs, ys): (Vec<f64>, Vec<f64>) = (row.get(0), row.get(1));
+        let (lo, hi): (Vec<f64>, Vec<f64>) = (row.get(2), row.get(3));
+        slots.extend((0..xs.len().min(ys.len())).map(|i| Slot {
+            x: xs[i],
+            y: ys[i],
+            lo: lo.get(i).copied().unwrap_or(ys[i]),
+            hi: hi.get(i).copied().unwrap_or(ys[i]),
+        }));
     }
-    let xs: Vec<f64> = xs.into_iter().step_by(2).collect();
-    let ys: Vec<f64> = ys.into_iter().step_by(2).collect();
+    let joined: Vec<Slot> = slots
+        .chunks_exact(2)
+        .map(|pair| Slot {
+            x: (pair[0].x + pair[1].x) / 2.0,
+            y: (pair[0].y + pair[1].y) / 2.0,
+            lo: pair[0].lo.min(pair[1].lo),
+            hi: pair[0].hi.max(pair[1].hi),
+        })
+        .collect();
+    if let [.., odd] = slots.as_slice() {
+        if slots.len() % 2 == 1 {
+            // It came before whatever is waiting: its points go in first.
+            let later = std::mem::take(pending);
+            let weight = f64::from(stride);
+            pending.add(stride, odd.x * weight, odd.y * weight, odd.lo, odd.hi);
+            if later.n > 0 {
+                pending.add(later.n, later.sum_x, later.sum_y, later.lo, later.hi);
+            }
+        }
+    }
     q.execute(
         "delete from chunk where run = $1 and key = $2",
         &[&run, &key],
     )
     .await?;
-    for (no, (cx, cy)) in xs.chunks(L::CHUNK).zip(ys.chunks(L::CHUNK)).enumerate() {
-        q.execute(
-            "insert into chunk (run, key, no, xs, ys) values ($1, $2, $3, $4, $5)",
-            &[&run, &key, &(no as i32), &cx, &cy],
-        )
-        .await?;
+    for (no, part) in joined.chunks(L::CHUNK).enumerate() {
+        put(q, run, key, no as i32, part, true, false).await?;
     }
-    Ok(xs.len() as i32)
+    Ok(joined.len() as i32)
 }
 
 /// Cuts text at a number of characters. Postgres text cannot hold a zero byte, so those go.

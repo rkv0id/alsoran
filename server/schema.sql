@@ -82,6 +82,13 @@ create table if not exists curve (
     vlast double precision,
     vmin double precision,
     vmax double precision,
+    -- A long curve is kept as stretches of `stride` points. These hold the points of the
+    -- stretch that is not full yet: how many, the sums of x and y, the lowest, the highest.
+    pn int not null default 0,
+    px double precision not null default 0,
+    py double precision not null default 0,
+    plo double precision,
+    phi double precision,
     primary key (run, key)
 );
 
@@ -91,6 +98,9 @@ create table if not exists chunk (
     no int not null,
     xs double precision[] not null,
     ys double precision[] not null,
+    -- Of a thinned curve: each stretch's lowest and highest. Null while every point is kept.
+    lo double precision[],
+    hi double precision[],
     primary key (run, key, no),
     foreign key (run, key) references curve on delete cascade
 );
@@ -113,8 +123,8 @@ create unique index if not exists file_run on file (run, path) where run is not 
 create unique index if not exists file_experiment on file (experiment, path) where experiment is not null;
 create unique index if not exists file_project on file (project, path) where project is not null;
 
--- What the minute pass has already told, so that each thing is told once.
--- Added to tables that may already exist. Checked first, so that a start with nothing to add
+-- Columns added to tables that may already exist: what the minute pass has already told, and
+-- the range of a thinned curve's stretches. Checked first, so that a start with nothing to add
 -- takes no lock on a table in use.
 do $$
 begin
@@ -125,6 +135,17 @@ begin
     if not exists (select 1 from information_schema.columns
                    where table_schema = current_schema() and table_name = 'experiment' and column_name = 'quiet_told') then
         alter table experiment add column quiet_told timestamptz;
+    end if;
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'chunk' and column_name = 'lo') then
+        alter table chunk add column lo double precision[], add column hi double precision[];
+    end if;
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = current_schema() and table_name = 'curve' and column_name = 'pn') then
+        alter table curve add column pn int not null default 0,
+            add column px double precision not null default 0,
+            add column py double precision not null default 0,
+            add column plo double precision, add column phi double precision;
     end if;
 end $$;
 create table if not exists told (

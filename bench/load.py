@@ -84,6 +84,6 @@ for path, label in ((f"/r/load-{stamp}-0.json", "read, no points "), (f"/r/load-
     ts.sort()
     d = json.loads(body)
     kept = d["curves"]["curve0"]["points"]
-    print(f"{label}  median {ts[25]*1000:.1f} ms, {len(body):,} bytes ({kept:,} points kept per curve)")
+    print(f"{label}  median {ts[25]*1000:.1f} ms, {len(body):,} bytes ({kept:,} places kept per curve)")
 if PID:
     print(f"server memory     {cpu_rss()[1]:.1f} MB now, {cpu_rss()[2]:.1f} MB peak seen after reads")

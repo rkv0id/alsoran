@@ -39,28 +39,54 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
         numbers.insert(row.get(0), json!(row.get::<_, f64>(1)));
     }
 
+    // A long curve is kept as stretches of `every` points: xs and ys are then each stretch's
+    // middle and mean, and lo and hi its lowest and highest. A short one is kept whole.
     let mut curves = Map::new();
+    let mut waiting = Vec::new();
     for row in client
         .query(
-            "select key, n, vlast, vmin, vmax from curve where run = $1 order by key",
+            "select key, n, vlast, vmin, vmax, stride, pn, px, py, plo, phi from curve \
+             where run = $1 order by key",
             &[&id],
         )
         .await?
     {
+        let pending: i32 = row.get(6);
         curves.insert(
             row.get(0),
             json!({
-                "points": row.get::<_, i32>(1),
+                "points": row.get::<_, i32>(1) + i32::from(pending > 0),
                 "last": row.get::<_, Option<f64>>(2),
                 "min": row.get::<_, Option<f64>>(3),
                 "max": row.get::<_, Option<f64>>(4),
+                "every": row.get::<_, i32>(5),
             }),
         );
+        if pending > 0 {
+            // The stretch that is not full yet closes the curve.
+            let n = f64::from(pending);
+            waiting.push((
+                row.get::<_, String>(0),
+                [
+                    row.get::<_, f64>(7) / n,
+                    row.get::<_, f64>(8) / n,
+                    row.get::<_, Option<f64>>(9).unwrap_or(0.0),
+                    row.get::<_, Option<f64>>(10).unwrap_or(0.0),
+                ],
+            ));
+        }
     }
     if with_points {
+        let add = |curve: &mut Map<String, Value>, field: &str, part: Vec<f64>| match curve
+            .entry(field)
+            .or_insert_with(|| json!([]))
+        {
+            Value::Array(all) => all.extend(part.into_iter().map(|v| json!(v))),
+            _ => unreachable!(),
+        };
         for row in client
             .query(
-                "select key, xs, ys from chunk where run = $1 order by key, no",
+                "select key, xs, ys, lo, hi from chunk where run = $1 order by key, no",
                 &[&id],
             )
             .await?
@@ -69,12 +95,24 @@ pub async fn run_json(db: &Db, id: &str, with_points: bool) -> Result<Option<Val
             let Some(Value::Object(curve)) = curves.get_mut(&key) else {
                 continue;
             };
-            for (field, column) in [("xs", 1), ("ys", 2)] {
-                let part: Vec<f64> = row.get(column);
-                match curve.entry(field).or_insert_with(|| json!([])) {
-                    Value::Array(all) => all.extend(part.into_iter().map(|v| json!(v))),
-                    _ => unreachable!(),
-                }
+            let ranged = curve["every"].as_i64().unwrap_or(1) > 1;
+            let (xs, ys): (Vec<f64>, Vec<f64>) = (row.get(1), row.get(2));
+            if ranged {
+                // A chunk from before stretches had a range counts each point as its own.
+                let lo: Option<Vec<f64>> = row.get(3);
+                let hi: Option<Vec<f64>> = row.get(4);
+                add(curve, "lo", lo.unwrap_or_else(|| ys.clone()));
+                add(curve, "hi", hi.unwrap_or_else(|| ys.clone()));
+            }
+            add(curve, "xs", xs);
+            add(curve, "ys", ys);
+        }
+        for (key, [x, y, lo, hi]) in waiting {
+            if let Some(Value::Object(curve)) = curves.get_mut(&key) {
+                add(curve, "xs", vec![x]);
+                add(curve, "ys", vec![y]);
+                add(curve, "lo", vec![lo]);
+                add(curve, "hi", vec![hi]);
             }
         }
     }
