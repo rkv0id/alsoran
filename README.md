@@ -7,6 +7,8 @@ A very light experiment tracker for one homelab. One small Rust service, Postgre
 an S3 store for files. Runs send numbered lines; the tracker keeps them and shows them. It
 sorts, averages and subtracts. It never picks a winner.
 
+![An experiment in alsoran: the variant table, one chart, the run marks, what differs, files and a page](assets/experiment.png)
+
 Feature requests and pull requests are welcome. So is disappointment: if it doesn't help my
 homelab, or costs me work or thought, it stays out. Forks are free.
 
@@ -20,7 +22,7 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 
 ## Where it is
 
-Step 6 of 7, on the cluster. The service takes lines and shows them as plain HTML: a board,
+Running on my cluster. The service takes lines and shows them as plain HTML: a board,
 projects, experiments (the variant table, one chart, the run marks, what differs, a page) and
 runs. Up to six ticked runs compare side by side at `/compare?runs=...`. Titles, notes,
 conclusions and pages are written in the browser or over the API. Runs, experiments and projects
@@ -30,7 +32,8 @@ has held 30 days. The Rust core and the Python wrapper write a run to a local fi
 the background, over HTTP or HTTPS. A version tag builds the image (`Dockerfile`,
 `.github/workflows/release.yaml`).
 
-Not released yet: the crate, the wheel and the image come with the first version.
+The run side installs with `pip install alsoran` (wheels for Linux x86-64 and Apple silicon,
+Python 3.9 and later) or `cargo add alsoran`. The service is one image, `ghcr.io/rkv0id/alsoran`.
 
 | Folder | Holds |
 |---|---|
@@ -128,6 +131,7 @@ what the trash has held for 30 days.
 |---|---|
 | `ALSORAN_TELEGRAM_TOKEN`, `ALSORAN_TELEGRAM_CHAT` | The bot's token and the chat to write to. Unset: no messages. |
 | `ALSORAN_OWN_URL` | alsoran's own address: the link in each message, and what forms count as home behind a proxy. |
+| `ALSORAN_GRAFANA_URL` | An address pattern. Each run links to it with `{host}`, `{from}` and `{to}` filled in: the run's host and its time window in milliseconds, a minute wider on each side. Unset: no link. |
 
 A run is silent after five minutes without a line, or after the `silent_after` seconds of its
 start line. A run that turned beats off is given a day.

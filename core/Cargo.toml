@@ -1,10 +1,14 @@
 [package]
 name = "alsoran"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
 description = "The run side of alsoran, a very light experiment tracker: local file first, sent in the background."
+repository = "https://github.com/rkv0id/alsoran"
+readme = "README.md"
+keywords = ["experiment", "tracking", "machine-learning", "metrics"]
+categories = ["science", "development-tools"]
 
 [features]
 # Plain HTTP is enough on a private network. Turn this on for https addresses.

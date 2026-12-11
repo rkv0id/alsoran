@@ -4,12 +4,15 @@ build-backend = "maturin"
 
 [project]
 name = "alsoran"
-version = "0.1.0"
+version = "0.1.1"
 description = "The run side of alsoran, a very light experiment tracker."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.9"
 authors = [{ name = "Rami Kader" }]
+
+[project.urls]
+Repository = "https://github.com/rkv0id/alsoran"
 
 [tool.maturin]
 module-name = "alsoran._core"
