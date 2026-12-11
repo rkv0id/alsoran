@@ -358,13 +358,18 @@ pub async fn put(
         }
         let held = q
             .query_one(
-                const_format_owner!("select count(*), coalesce(sum(bytes), 0)::bigint, max(id) filter (where path = $4), coalesce(max(bytes) filter (where path = $4), 0) from file where ", ""),
+                const_format_owner!("select count(*), coalesce(sum(bytes), 0)::bigint, max(id) filter (where path = $4), coalesce(max(bytes) filter (where path = $4), 0), coalesce(bool_or(by_run) filter (where path = $4), false) from file where ", ""),
                 &[&run, &experiment, &project, &path],
             )
             .await
             .map_err(|e| fault(e.into()))?;
         let (count, bytes, old, old_bytes): (i64, i64, Option<i64>, i64) =
             (held.get(0), held.get(1), held.get(2), held.get(3));
+        // What a run sent is a fact of that run: a file added by hand does not take its place.
+        if held.get::<_, bool>(4) && !by_run {
+            let words = "the run sent a file by that name, and it goes only with its run".into();
+            return Err(rule(StatusCode::CONFLICT, words));
+        }
         if old.is_none() && count >= owner.most_files() {
             let words = format!(
                 "it already holds {count} files; the limit is {}",

@@ -243,13 +243,22 @@ button.link:hover { text-decoration: underline; }
 .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
 .thumbs a { display: block; aspect-ratio: 4 / 3; border: 1px solid var(--line); background: var(--bg); }
 .thumbs img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.fl > div { align-items: baseline; }
-.fl a { font-weight: 500; overflow-wrap: anywhere; min-width: 0; text-align: left; }
-.fl form { display: inline; margin-left: 8px; }
-.del { color: var(--red); }
+.kv.fl > div { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; align-items: center; gap: 8px; }
+.kv.fl.rm > div { grid-template-columns: minmax(0, 1fr) auto 16px 10px; }
+.kv.fl > div > a { font-weight: 500; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl form { display: flex; }
+.del { color: var(--red); line-height: 1; }
+.cp { display: flex; padding: 1px; border: 0; background: none; color: var(--soft); cursor: pointer; }
+.cp[hidden] { display: none; }
+.cp:hover, .cp.done { color: var(--flow); }
+.cp.failed { color: var(--red); }
+.cp svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.cp svg + svg, .cp.done svg:first-child { display: none; }
+.cp.done svg + svg { display: block; }
 .say summary { padding: 0; font: inherit; font-size: 13px; color: var(--soft); }
 .say[open] > summary { padding-bottom: 2px; }
-.say code { display: block; margin-top: 4px; padding: 2px 6px; font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--faint); overflow-wrap: anywhere; user-select: all; }
+.say p { margin: 0; font-size: 13px; color: var(--soft); }
+.say code { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); overflow-wrap: anywhere; }
 .up { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .up input { min-width: 0; flex: 1; color: var(--soft); }
 .up input::file-selector-button { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); padding: 3px 9px; margin-right: 8px; cursor: pointer; }

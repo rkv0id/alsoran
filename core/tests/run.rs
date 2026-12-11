@@ -206,7 +206,8 @@ fn a_replay_leaves_a_live_run_alone() {
     run.point("loss", 1.0, 0.5);
     let done = replay(&url, &dir);
     assert_eq!((done.files, done.lines, done.left), (0, 0, 0));
-    assert_eq!(files(&dir), 1);
+    // Its lines are still there. (From a tree with uncommitted changes, so is its diff.)
+    assert!(dir.join(format!("{}.ndjson", run.id())).exists());
     assert!(read(&url, run.id()).is_none());
     run.finish();
 }
@@ -305,8 +306,20 @@ fn a_file_goes_with_its_run_and_the_original_may_go() {
     assert!(fetch(&url, run.id(), "figures/renamed.svg").is_some());
     assert!(fetch(&url, run.id(), "big.bin").is_none());
     let got = read(&url, run.id()).unwrap();
-    assert_eq!(got["files"].as_array().unwrap().len(), 2);
+    // Run from a tree with uncommitted changes, the diff goes along as one more file.
+    let sent: Vec<&str> = got["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .filter(|path| *path != "diff.patch")
+        .collect();
+    assert_eq!(sent, ["by task.svg", "figures/renamed.svg"]);
     assert_eq!(got["files"][0]["by_run"], true);
+    if got["dirty"] == true {
+        let diff = fetch(&url, run.id(), "diff.patch").unwrap();
+        assert!(diff.starts_with(b"diff --git"));
+    }
     assert_eq!(files(&spool), 0);
 }
 

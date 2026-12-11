@@ -169,14 +169,16 @@ async fn a_file_is_stored_read_back_replaced_and_listed() {
         html.contains(&format!("/files/r/{run}/figures/by%20task.svg"))
             && html.contains("late.txt")
     );
-    // The words that put each file on a page are there to copy.
+    // Each file has a button that copies the words that put it on a page.
     assert!(
         html.contains(&format!(
-            "<code>![by task](/files/r/{run}/figures/by%20task.svg)</code>"
+            "data-copy=\"![by task](/files/r/{run}/figures/by%20task.svg)\""
         )),
         "{html}"
     );
-    assert!(html.contains(&format!("<code>[late.txt](/files/r/{run}/late.txt)</code>")));
+    assert!(html.contains(&format!(
+        "data-copy=\"[late.txt](/files/r/{run}/late.txt)\""
+    )));
     let own = files::FileRow {
         path: "by task.png".into(),
         kind: "image/png".into(),
@@ -282,6 +284,11 @@ async fn the_rules_on_files_hold() {
     put(&db, &store, &of_experiment, "by-hand.png", b"x", false)
         .await
         .unwrap();
+    // Nor does a file added by hand take its place under the same name.
+    assert_eq!(
+        status(put(&db, &store, &of_run, "from-the-run.txt", b"other", false).await),
+        StatusCode::CONFLICT
+    );
     assert!(matches!(
         files::remove(&db, Some(&store), &of_run, "from-the-run.txt").await,
         Err(Refusal::Rule(StatusCode::CONFLICT, _))

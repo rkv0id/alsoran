@@ -209,6 +209,9 @@ pub fn page_words(address: &str, file: &crate::files::FileRow) -> String {
     }
 }
 
+/// Two small pictures for the copy button: two sheets, and the tick shown once it has copied.
+const COPY_ICONS: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-1.5a1.5 1.5 0 0 0-1.5-1.5h-5a1.5 1.5 0 0 0-1.5 1.5v5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></svg><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>"#;
+
 /// The files of one owner: pictures as thumbnails, every file as a link, a form to add more.
 pub fn files_panel(f: &Files) -> Markup {
     let href = |path: &str| format!("/files/{}/{}", f.address, crate::page::encode(path));
@@ -216,7 +219,8 @@ pub fn files_panel(f: &Files) -> Markup {
     let hint = if f.files.is_empty() {
         String::new()
     } else {
-        format!("{}, {}", f.files.len(), crate::files::size(weight))
+        let word = if f.files.len() == 1 { "file" } else { "files" };
+        format!("{} {word} · {}", f.files.len(), crate::files::size(weight))
     };
     html! {
         section.panel #files {
@@ -229,27 +233,29 @@ pub fn files_panel(f: &Files) -> Markup {
                 }
             }
             @if !f.files.is_empty() {
-                div.kv.fl {
+                div.kv.fl.rm[f.files.iter().any(|file| !file.by_run)] {
                     @for file in f.files {
                         div {
-                            a href=(href(&file.path)) { (file.path) }
-                            span.nw {
-                                (crate::files::size(file.bytes))
-                                @if !file.by_run {
-                                    form method="post" action=(format!("/edit/unfile/{}/{}", f.address, crate::page::encode(&file.path))) {
-                                        button.link.del title=(format!("Remove {}", file.path)) aria-label=(format!("Remove {}", file.path)) { "×" }
-                                    }
+                            a href=(href(&file.path)) title=(file.path) { (file.path) }
+                            span.nw { (crate::files::size(file.bytes)) }
+                            button.cp type="button" hidden data-copy=(page_words(&f.address, file)) title="Copy its words for a page" aria-label=(format!("Copy the page words for {}", file.path)) { (PreEscaped(COPY_ICONS)) }
+                            @if !file.by_run {
+                                form method="post" action=(format!("/edit/unfile/{}/{}", f.address, crate::page::encode(&file.path))) {
+                                    button.link.del title=(format!("Remove {}", file.path)) aria-label=(format!("Remove {}", file.path)) { "×" }
                                 }
                             }
                         }
                     }
                 }
-            }
-            @if !f.files.is_empty() {
                 details.say {
-                    summary { "For a page" }
-                    @for file in f.files { code { (page_words(&f.address, file)) } }
+                    summary { "On a page" }
+                    @if f.address.starts_with("r/") {
+                        p { "A page shows a run's file by its address: " code { "![caption](/files/r/…/name.svg)" } ". The copy button gives each file's exact words." }
+                    } @else {
+                        p { "This page shows its own files by name: " code { "![caption](name.svg)" } " for a picture, " code { "[words](name.pdf)" } " for a link, " code { "<my name.svg>" } " when the name has a space. The copy button gives each file's exact words." }
+                    }
                 }
+                script src=(assets::COPY_HREF.as_str()) defer {}
             }
             @if f.store {
                 form.up method="post" enctype="multipart/form-data" action=(format!("/edit/files/{}", f.address)) {
@@ -989,7 +995,7 @@ pub fn editor(what: &str, back: &str, fields: &[Field], refused: Option<&str>) -
                         }
                         span {
                             "At most " (num(f.limit as f64)) " characters."
-                            @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file: ![caption](name.svg). Each file's exact words are under Files, For a page. HTML is shown as text." }
+                            @if f.name == "page" { " Markdown: headings, lists, task lists, tables, links, code. A figure is a file: ![caption](name.svg). The copy button beside a file gives its exact words. HTML is shown as text." }
                         }
                     }
                 }

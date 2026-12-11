@@ -92,9 +92,10 @@ curl -X DELETE      http://127.0.0.1:8080/files/p/brain/plan.pdf
 A page shows its own files by name: `![By task](sketch.png)` for a picture, `[the plan](plan.pdf)`
 for a link, and `<by task.png>` in angle brackets when the name has a space. A file of a run, or
 of another page, goes by its address: `![By task](/files/r/01JEXAMPLE/figures/by_task.svg)`.
-Each Files panel gives these words ready to copy, under "For a page". A figure that pastes
+The copy button beside each file puts its exact words on the clipboard. A figure that pastes
 `/api/kit.css` into its own style block follows the screens' look and the reader's theme. The same address again replaces the file. 20 MB a
-file; 200 files a run, 100 a page, 200 MB each. What a run sent goes only with its run.
+file; 200 files a run, 100 a page, 200 MB each. What a run sent goes only with its run, and a
+file added by hand cannot take its name.
 
 Files need an S3 store; without one, everything else works and files are off.
 
