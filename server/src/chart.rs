@@ -1254,6 +1254,17 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .map(|e| e.0.name.as_str())
         .filter(|_| ends.len() > 1);
+    // Above the highest end and below the lowest, unless that would leave the plot. Two names
+    // that would land on the same side of ends close together keep only the highest's.
+    let place = |name: Option<&str>| {
+        let (_, _, y) = ends.iter().find(|e| Some(e.0.name.as_str()) == name)?;
+        let down = py(*y);
+        Some((down, if name == top { down > 9.0 } else { down > 91.0 }))
+    };
+    let bottom = match (place(top), place(bottom)) {
+        (Some((high, up)), Some((low, also))) if up == also && (low - high).abs() < 7.0 => None,
+        _ => bottom,
+    };
     html! {
         // The ranges let the hover script turn a place on the plot back into values.
         // On a log axis the two ends are powers of ten, and the last number is how far down
@@ -1282,9 +1293,10 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
                 i.end.(line.class) style=(format!("left:{left:.2}%;top:{down:.2}%")) title=(format!("{}: {}", line.name, short(*y))) {}
                 @let name = Some(line.name.as_str());
                 @if named && (name == top || name == bottom) {
-                    // Above the highest end and below the lowest, unless that would leave the plot.
                     @let above = if name == top { down > 9.0 } else { down > 91.0 };
-                    span.lab.up[above].dn[!above] style=(format!("right:{:.2}%;top:{down:.2}%", 100.0 - left)) {
+                    // An end near the left edge has its name after it, inside the plot.
+                    @let side = if left < 30.0 { format!("left:{left:.2}%") } else { format!("right:{:.2}%", 100.0 - left) };
+                    span.lab.up[above].dn[!above].after[left < 30.0] style=(format!("{side};top:{down:.2}%")) {
                         (line.name) " " (short(*y))
                     }
                 }
@@ -1902,5 +1914,52 @@ mod tests {
             assert!(drawn.contains(&format!(">{words}<")), "{words} {drawn}");
         }
         assert!(drawn.contains(r#"data-ax="lin 0 c 3600""#));
+    }
+
+    #[test]
+    fn two_names_at_ends_close_together_do_not_overlap() {
+        let named = Look {
+            named: true,
+            ..LINEAR
+        };
+        let two = |a: f64, b: f64| {
+            let mut low = line(&[(0.0, 10.0), (40.0, a)]);
+            low.name = "member 1".into();
+            let mut high = line(&[(0.0, 10.0), (40.0, b)]);
+            high.name = "member 7".into();
+            lines("accuracy", &[low, high], (0.0, 40.0), (0.0, 100.0), named).into_string()
+        };
+        // Near the top both names would go below their ends, onto each other: one is kept.
+        let close = two(93.4, 95.0);
+        assert!(
+            close.contains("member 7 95") && !close.contains("member 1 93.4"),
+            "{close}"
+        );
+        // Apart, both are written.
+        let apart = two(40.0, 95.0);
+        assert!(
+            apart.contains("member 7 95") && apart.contains("member 1 40"),
+            "{apart}"
+        );
+        // A line that ends near the left edge has its name after its end, not off the plot.
+        let mut short_one = line(&[(0.0, 2.3), (1.0, 2.08)]);
+        short_one.name = "1 epoch".into();
+        let long_one = line(&[(0.0, 2.3), (27.0, 0.69)]);
+        let drawn = lines(
+            "loss",
+            &[short_one, long_one],
+            (0.0, 27.0),
+            (0.0, 3.0),
+            named,
+        )
+        .into_string();
+        assert!(
+            drawn.contains(r#"class="lab up after" style="left:3.70%;"#),
+            "{drawn}"
+        );
+        assert!(
+            drawn.contains(r#"class="lab dn" style="right:0.00%;"#),
+            "{drawn}"
+        );
     }
 }

@@ -188,6 +188,7 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .chart .lab { color: var(--ink); font-weight: 600; right: 0; margin-right: 9px; }
 .chart .lab.up { transform: translateY(-150%); }
 .chart .lab.dn { transform: translateY(60%); }
+.chart .lab.after { right: auto; margin: 0 0 0 9px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--soft); }
 .legend > span, .legend > a { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .legend > a { color: var(--soft); font-weight: 400; }

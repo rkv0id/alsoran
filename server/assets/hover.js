@@ -372,8 +372,23 @@ const steps = (root) => {
   }
 };
 
+// A name at an end of an x-axis reaches in from the edge by its whole width: where it would
+// run into its neighbour, it gives way. Measured, so a wide chart keeps it.
+const roomy = (root = document) => {
+  const clash = (a, b) => a.getBoundingClientRect().right + 2 > b.getBoundingClientRect().left;
+  for (const chart of root.querySelectorAll(".chart")) {
+    const names = [...chart.querySelectorAll(":scope > .xt")];
+    for (const name of names) name.style.visibility = "";
+    const [first, second] = names, [before, last] = names.slice(-2);
+    if (last?.classList.contains("last") && before && clash(before, last)) last.style.visibility = "hidden";
+    if (first?.classList.contains("first") && second && clash(first, second)) first.style.visibility = "hidden";
+  }
+};
+addEventListener("resize", () => requestAnimationFrame(() => roomy()));
+
 // Reads the charts under `root` and wires them. Called again when a screen swaps its panels.
 const wire = (root = document) => {
+  roomy(root);
   search(root);
   steps(root);
   charts = charts.filter((chart) => chart.el.isConnected);
