@@ -14,13 +14,12 @@ count = 0
 
 def post(lines):
     body = "\n".join(json.dumps(line) for line in lines).encode()
-    for at in range(0, len(body), 900_000):  # stay under the 1 MB batch limit, cut at a line end
+    at = 0
+    while at < len(body):  # stay under the 1 MB batch limit, cut at a line end
         end = len(body) if at + 900_000 >= len(body) else body.rindex(b"\n", at, at + 900_000)
         with urllib.request.urlopen(urllib.request.Request(URL + "/api/lines", body[at:end])) as answer:
             json.load(answer)
-        if end == len(body):
-            break
-    return
+        at = end + 1
 
 
 def run(project, experiment, variant, repeat, config, curves, numbers, *, ago, minutes,
@@ -50,8 +49,10 @@ def run(project, experiment, variant, repeat, config, curves, numbers, *, ago, m
     add("start", **start)
     for metric in metrics:
         add("metric", **metric)
+    # Each point says how long after the start it was logged: evenly over the run so far.
+    lasted = (minutes if end else ago) * 60
     for key, (xs, ys) in curves.items():
-        add("point", key=key, xs=xs, ys=ys)
+        add("point", key=key, xs=xs, ys=ys, ats=[round(lasted * (i + 1) / len(xs), 2) for i in range(len(xs))])
     for key, value in numbers.items():
         add("number", key=key, value=value)
     if end:
@@ -71,7 +72,9 @@ BASE = {"memory": 256, "step size": 0.05, "replay": "1 in 8", "tasks": "unseen, 
         "model": {"width": 128, "depth": 4, "activation": "relu", "norm": "layer"}, "batch": 32, "warmup": 50,
         "clip": 1.0, "dtype": "f32", "threads": 8, "shuffle": True, "checkpoint every": 500}
 METRICS = [dict(key="mistakes after 1,000"),
-           dict(key="loss", x_label="examples", summary="min"),
+           dict(key="loss", x_label="examples", summary="min", chart="loss"),
+           dict(key="held-out loss", x_label="examples", summary="min", chart="loss"),
+           dict(key="step size", x_label="examples", chart="loss"),
            dict(key="seconds per 1,000", unit="s"),
            dict(key="mistakes per 100", x_label="examples"),
            dict(key="memory use", unit="MB", x_label="seconds")]
@@ -87,6 +90,8 @@ def sweep():
             rnd = random.Random(f"{name}{seed}")
             curves = {"mistakes per 100": decay(rnd, 101, 38, tail + rnd.gauss(0, 0.9), 4.2 - depth * 0.05, 0.7),
                       "loss": decay(rnd, 101, 1.6, loss + rnd.gauss(0, 0.012), 4.6, 0.03),
+                      "held-out loss": decay(rnd, 101, 1.7, loss + 0.06 + rnd.gauss(0, 0.012), 3.9, 0.05),
+                      "step size": ([10 * i for i in range(101)], [round(0.05 * min(1, (i + 1) / 5) * (0.1 + 0.9 * (1 + math.cos(math.pi * i / 100)) / 2), 5) for i in range(101)]),
                       "memory use": ([i * 25 for i in range(100)], [round(388 + 40 * (1 - math.exp(-i / 12)) + rnd.gauss(0, 2), 1) for i in range(100)])}
             numbers = {"mistakes after 1,000": round(mistakes + rnd.gauss(0, 10)), "seconds per 1,000": round(minutes * 60 + rnd.gauss(0, 90))}
             common = dict(ago=2 * 24 * 60 + seed * 7, minutes=minutes + rnd.uniform(-3, 3), metrics=METRICS if first else (),
@@ -134,6 +139,78 @@ def live():
                 ago=25 if not done else 90, minutes=40, end="finished" if done else None,
                 metrics=[dict(key="correlation", x_label="eras", summary="last")] if (name, era) == ("ridge", 1) else (),
                 note="On the last 200 eras only." if (name, era) == ("ridge", 1) else None)
+
+
+def search():
+    """A search over eight settings: 200 random trials and a 100-trial grid, as two variants."""
+    def trial(method, i, config):
+        rnd = random.Random(f"search{method}{i}")
+        step, width, o = config["step size"], config["model"]["width"], config["optimizer"]
+        # A bowl around a step size of 0.01, wider models a little better, adam a little
+        # better than the others, and too much momentum with a large step size diverges.
+        loss = 0.36 + 0.11 * (math.log10(step) + 2) ** 2 + 0.05 * (math.log2(512 / width) / 4)
+        loss += {"adam": -0.02, "sgd": 0.0, "rmsprop": 0.025}[o["name"]] + rnd.gauss(0, 0.018)
+        if step * o["momentum"] > 0.045:
+            loss = 4 + rnd.uniform(0, 5)
+        xs, ys = decay(rnd, 31, 1.7, loss, 4.2, 0.03)
+        run("brain", "step-size-search", method, {"trial": i}, {**BASE, **config},
+            {"held-out loss": (xs, ys)}, {"held-out loss, end": round(loss, 4), "mistakes after 1,000": round(120 + 240 * min(loss, 2) + rnd.gauss(0, 9))},
+            ago=26 * 60 - i * 4, minutes=5 + rnd.uniform(0, 4),
+            metrics=[dict(key="held-out loss, end"), dict(key="mistakes after 1,000"), dict(key="held-out loss", x_label="examples", summary="min")] if i == 0 and method == "random" else (),
+            title="Step size search" if i == 0 and method == "random" else None,
+            note="Which settings move the held-out loss? 200 random trials and a 100-trial grid." if i == 0 and method == "random" else None)
+
+    rnd = random.Random("search")
+    for i in range(200):
+        trial("random", i, {"step size": round(10 ** rnd.uniform(-4, -1), 6), "batch": rnd.choice([16, 32, 64, 128]), "warmup": rnd.randrange(0, 201),
+                            "clip": round(rnd.uniform(0.5, 2), 2), "model": {**BASE["model"], "width": rnd.choice([32, 64, 128, 256, 512])},
+                            "optimizer": {"name": rnd.choice(["sgd", "adam", "rmsprop"]), "momentum": round(rnd.uniform(0.5, 0.99), 3), "decay": round(10 ** rnd.uniform(-6, -2), 7)}})
+    grid = [(step, width, name, momentum) for step in (0.0003, 0.001, 0.003, 0.01, 0.03) for width in (64, 128, 256, 512, 32)[:5]
+            for name in ("sgd", "adam") for momentum in (0.8, 0.95)]
+    for i, (step, width, name, momentum) in enumerate(grid):
+        trial("grid", i, {"step size": step, "model": {**BASE["model"], "width": width}, "optimizer": {**BASE["optimizer"], "name": name, "momentum": momentum}})
+
+
+def shapes(variant="wide", width=512, spread=1.0):
+    """A long run: 60,000 noisy steps, and what its layers look like as histograms."""
+    global count
+    count += 1
+    rid = f"DEMO{STAMP:09d}{count:04d}"
+    rnd = random.Random(f"shapes{variant}")
+    steps, minutes = 60_000, 190
+    started = NOW - 5 * 60 * 60
+    lines = [{"t": "start", "project": "brain", "experiment": "layer-shapes", "variant": variant, "repeat": {"seed": 1}, "started": started,
+              "config": {**BASE, "examples": steps, "model": {**BASE["model"], "width": width}}, "host": "miniverse-12",
+              "commit": "3f9c2ab71d0e4c55a8b1f6e2d9c0a7b3e4f5d6c7", "dirty": False, "data": "tasks v7",
+              "title": "Layer shapes", "experiment_note": "What the weights and gradients do over a long run."},
+             {"t": "metric", "key": "loss", "x_label": "steps", "summary": "min"}]
+    at = lambda step: round(minutes * 60 * (step + 1) / steps, 2)
+    xs = list(range(steps))
+    ys = [round(0.35 + 1.4 * (1 + i / 400) ** -0.55 + rnd.gauss(0, 0.05 + 0.25 * math.exp(-i / 9000)) + (0.9 if rnd.random() < 0.0008 else 0), 4) for i in xs]
+    for i in range(0, steps, 5000):
+        lines.append({"t": "point", "key": "loss", "xs": xs[i:i + 5000], "ys": ys[i:i + 5000], "ats": [at(x) for x in xs[i:i + 5000]]})
+
+    def hist(key, values, step=None):
+        lo, hi = min(values), max(values)
+        bins = [0] * 64
+        for v in values:
+            bins[min(63, int((v - lo) / (hi - lo) * 64))] += 1
+        line = {"t": "hist", "key": key, "lo": round(lo, 6), "hi": round(hi, 6), "mean": round(sum(values) / len(values), 6), "bins": bins}
+        if step is not None:
+            line.update(x=step, at=at(step))
+        lines.append(line)
+
+    for step in range(0, steps + 1, 500):
+        far = step / steps
+        hist("layer 1 weights", [rnd.gauss(0.01 * far, (0.05 + 0.3 * far ** 0.5) * spread) for _ in range(1500)], step)
+        # Two groups pull apart as the run goes on.
+        hist("layer 4 weights", [rnd.gauss((-0.5 if rnd.random() < 0.45 else 0.6) * spread * far ** 0.7, 0.12 + 0.05 * far) for _ in range(1500)], step)
+        hist("gradient norms", [math.exp(rnd.gauss(math.log(2.0 * spread) - 3.2 * far ** 0.4, 0.5 + 0.4 * far)) for _ in range(1500)], step)
+    hist("loss per example, at the end", [abs(rnd.gauss(0.3, 0.12)) + (rnd.expovariate(1.2) if rnd.random() < 0.06 else 0) for _ in range(4000)])
+    lines.append({"t": "number", "key": "mistakes after 1,000", "value": 204})
+    lines.append({"t": "end", "status": "finished", "ended": started + minutes * 60})
+    post([{"run": rid, "n": n, **line} for n, line in enumerate(lines)])
+    return rid
 
 
 def bare():
@@ -208,7 +285,9 @@ Lookahead 8 costs 40% more time than 4 and is not better on any seed but two. Th
 TIME = "\n![Minutes for 1,000 examples, by variant](<time by variant.svg>)\n"
 
 kept = sweep()
-wide(), live(), bare()
+wide(), live(), bare(), search()
+long = shapes()
+shapes("narrow", 128, 0.6)
 minutes = [("no lookahead", 33), ("lookahead 2", 36), ("lookahead 4", 41), ("lookahead 8", 58)]
 if put("/files/e/brain/lookahead-sweep/time by variant.svg", figure("Minutes for 1,000 examples", minutes, "min")):
     SWEEP += TIME + f"\nThe best seed, task by task:\n\n![Mistakes by task](/files/r/{kept}/figures/mistakes%20by%20task.svg)\n"
@@ -221,4 +300,4 @@ write("/api/p/brain", note="live-learning model, lab work", page=BRAIN)
 write("/api/p/stakehouse-lab", note="new models before they go live")
 write("/api/p/brain/lookahead-sweep", baseline="no lookahead", page=SWEEP,
       conclusion="Lookahead 4 makes 21% fewer mistakes than none. 8 buys nothing more.")
-print(f"sent {count} runs to {URL}")
+print(f"sent {count} runs to {URL}; the long run is /r/{long}")
