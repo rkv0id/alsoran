@@ -77,9 +77,10 @@ const read = (el) => {
     own: path.dataset.y ? path.dataset.y.split(" ").map(Number) : null,
   }));
   if (!lines.length) return null;
+  const bare = [...bands].filter(([name]) => !lines.some((line) => line.name === name));
   const rule = make("i", "rule"), tip = make("div", "tip"), pick = make("i", "pick");
   el.append(rule, tip, pick);
-  return { el, by: el.dataset.x || "", x0, x1, y0, y1, log, above, across, lines, rule, tip, pick };
+  return { el, by: el.dataset.x || "", x0, x1, y0, y1, log, above, across, lines, bare, rule, tip, pick };
 };
 
 // A place across a plot, 0 to 1000, as the x it stands for, and back.
@@ -110,7 +111,10 @@ const value = (chart, down, own) => {
 };
 
 let charts = [];
-const hide = (chart) => { chart.rule.style.display = chart.tip.style.display = "none"; };
+const hide = (chart) => {
+  chart.rule.style.display = chart.tip.style.display = "none";
+  chart.el.dispatchEvent(new CustomEvent("unread"));
+};
 // The readout of one chart at a place across it, 0 to 1000.
 const show = (chart, at) => {
   // The place of whichever line has a point nearest the pointer.
@@ -139,6 +143,15 @@ const show = (chart, at) => {
     if (was.length) row.append(make("span", "was", was.join(" · ")));
     tip.append(row);
   }
+  // A band with no line of its own says its range.
+  for (const [name, band] of chart.bare) {
+    const at = nearestAt(band.high, snap);
+    if (Math.abs(band.high[at][0] - snap) >= 12) continue;
+    const row = make("div", "row");
+    row.append(make("span", "", name), make("b", "", value(chart, band.low[at][1]) + " to " + value(chart, band.high[at][1])));
+    tip.append(row);
+  }
+  chart.el.dispatchEvent(new CustomEvent("read", { detail: { x: xAt(chart, snap), words: xWords(chart, snap) } }));
   rule.style.left = snap / 10 + "%";
   rule.style.display = tip.style.display = "block";
   const right = snap > 550;
@@ -300,9 +313,42 @@ const search = (root) => {
   }
 };
 
+// One step of a distribution as bars: the step under the pointer on the strip of steps
+// below them, and after a click the step that was clicked.
+const steps = (root) => {
+  for (const hist of root.querySelectorAll(".hist[data-bars]")) {
+    if (hist.dataset.wired) continue;
+    hist.dataset.wired = "1";
+    const snaps = hist.dataset.bars.split(";").map((part) => {
+      const [x, heights] = part.split(":");
+      return { x: Number(x), heights: heights.split(",").map(Number) };
+    });
+    const path = hist.querySelector("path.bars"), label = hist.querySelector(".steps b"), strip = hist.querySelector(".scrub .chart");
+    if (!path || !label || !strip) continue;
+    const pinned = { d: path.getAttribute("d"), words: label.textContent };
+    let under = null;
+    const draw = (heights) => {
+      const width = 1000 / heights.length;
+      return heights.map((h, i) => (h > 0 ? `M${(i * width + 0.6).toFixed(1)} 1000V${1000 - Math.min(1000, h)}H${((i + 1) * width - 0.6).toFixed(1)}V1000Z` : "")).join("");
+    };
+    strip.addEventListener("read", (event) => {
+      under = snaps.reduce((best, snap) => (Math.abs(snap.x - event.detail.x) < Math.abs(best.x - event.detail.x) ? snap : best));
+      path.setAttribute("d", draw(under.heights));
+      label.textContent = event.detail.words;
+    });
+    strip.addEventListener("unread", () => {
+      under = null;
+      path.setAttribute("d", pinned.d);
+      label.textContent = pinned.words;
+    });
+    strip.addEventListener("click", () => { if (under) { const x = under.x; go((ask) => ask.set("at", x)); } });
+  }
+};
+
 // Reads the charts under `root` and wires them. Called again when a screen swaps its panels.
 const wire = (root = document) => {
   search(root);
+  steps(root);
   charts = charts.filter((chart) => chart.el.isConnected);
   for (const el of root.querySelectorAll(".chart[data-r]")) {
     if (charts.some((chart) => chart.el === el)) continue;

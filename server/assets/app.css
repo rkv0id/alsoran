@@ -223,6 +223,18 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .pl.out { stroke: var(--soft); opacity: .1; }
 .pl.hot { stroke: var(--ink); stroke-width: 2.5; opacity: 1; }
 .ln.best { stroke-width: 1.5; opacity: .8; }
+.hq { fill: var(--c); stroke: none; }
+.sw.thin { height: 2px; } .sw.b1 { opacity: .16; } .sw.b2 { opacity: .3; } .sw.b3 { opacity: .44; }
+.sp.bars { height: 150px; margin: 2px 4px 22px; }
+.sp.bars .xt { max-width: none; }
+.bars { fill: var(--c); }
+.sp.bars.over { height: 220px; }
+.hist .steps { align-items: baseline; justify-content: flex-start; gap: 10px; margin-bottom: 6px; font-size: 13px; color: var(--soft); }
+.hist .steps b { color: var(--ink); font-weight: 600; }
+.hist .steps .at { white-space: nowrap; }
+.hist .steps .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hist .steps a, .hist .steps > span.soft { font-size: 17px; line-height: 1; padding: 0 3px; }
+.hist .scrub .chart { --h: 84px; cursor: pointer; }
 .sp.par { height: 300px; margin: 26px 0 8px; }
 .sp.par::after { display: none; }
 .sp .ax { stroke: var(--line); }

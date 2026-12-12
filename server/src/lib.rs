@@ -25,6 +25,7 @@ pub mod board;
 pub mod chart;
 pub mod compare;
 pub mod db;
+pub mod dist;
 pub mod edit;
 pub mod files;
 pub mod limits;

@@ -314,11 +314,37 @@ pub fn view(
                         div.more.flat { span { "curve" } @for k in &rows.curves { a.on[k == key] href=(address(&ids, Some(k), &look.whole())) { (k) } } }
                     }
                     @if lines.is_empty() { p.small { "Nothing in this stretch." } } @else {
-                        (chart::lines(key, &lines, range.unwrap_or(xs), ys, chart::Look { named: false, log: look.log(key), logx, on, offset, by }))
+                        (chart::lines(key, &lines, range.unwrap_or(xs), ys, chart::Look { named: false, log: look.log(key), logx, on, offset, by, cells: &[] }))
                     }
                     div.foot {
                         div.legend { @for (at, run) in runs.iter().enumerate() { @if run.json["curves"][key].is_object() { span { (swatch(Some(at))) (run.label()) } } } }
                         span.by { @match on { chart::On::Own => {}, chart::On::Elapsed => { "time since each start" }, chart::On::Clock => { "time of day" } } }
+                    }
+                }
+            }
+            @let kinds: std::collections::BTreeSet<&String> = runs.iter().flat_map(|run| run.points.dists.keys()).collect();
+            @if let Some(key) = look.of.as_ref().filter(|of| kinds.contains(of)).or(kinds.first().copied()) {
+                @let here = |look: &chart::View| address(&ids, curve, look);
+                @let with: Vec<(usize, &Run, &crate::read::Dist)> = runs.iter().enumerate().filter_map(|(at, run)| Some((at, run, run.points.dists.get(key)?))).collect();
+                @let laid: Vec<(&'static str, &crate::read::Dist)> = with.iter().map(|(at, _, dist)| (chart::class(Some(*at)).0, *dist)).collect();
+                @let items: Vec<(String, String, bool)> = kinds.iter().map(|k| (k.to_string(), here(&chart::View { of: Some(k.to_string()), at: None, ..look.clone() }), *k == key)).collect();
+                section.panel {
+                    header.wide {
+                        h2 { (key) }
+                        div.view {
+                            @if items.len() > 1 { span.opts { span { "distribution" } (chart::menu("Distribution", true, &items)) } }
+                            (chart::switch("log values", look.log(key), &here(&look.switched(key)), "The values on a log axis"))
+                            (chart::switch("tails", look.whole_y(key), &here(&look.switched_all(key)), "Stretch the axis to every value, instead of all but the last hundredth"))
+                            (chart::switch("log counts", look.logc, &here(&chart::View { logc: !look.logc, ..look.clone() }), "How much lies in each bin, on a log scale"))
+                        }
+                    }
+                    @match crate::dist::overlay(key, &laid, look, &here) {
+                        Some(drawn) => (drawn),
+                        None => p.small { "Nothing to draw." },
+                    }
+                    div.foot {
+                        div.legend { @for (at, run, _) in &with { span { (swatch(Some(*at))) (run.label()) } } }
+                        span.by { "values across, the share in each bin up" }
                     }
                 }
             }

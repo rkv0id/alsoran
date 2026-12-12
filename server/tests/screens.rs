@@ -4,7 +4,7 @@ use alsoran_server::chart::View;
 use alsoran_server::db::Db;
 use alsoran_server::lines::apply_batch;
 use alsoran_server::model::{self, Ask};
-use alsoran_server::{read, search, view};
+use alsoran_server::{compare, read, search, view};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -607,4 +607,82 @@ async fn an_experiment_reads_as_a_search_over_the_settings_that_differ() {
     // Without the view asked for, the table of variants as before, and the way in.
     let html = view::experiment(&e, &Ask::default(), &view::Files::none()).into_string();
     assert!(!html.contains("class=\"slice\"") && html.contains("view=search"));
+}
+
+#[tokio::test]
+async fn distributions_are_drawn_three_ways_and_laid_over_each_other() {
+    let Some(db) = db().await else { return };
+    let p = unique("shapes");
+    // Two runs, each with a distribution at three steps and one without a step.
+    let mut ids = Vec::new();
+    for (variant, shift) in [("a", 0.0), ("b", 1.0)] {
+        let mut lines: Vec<Value> = (0..3)
+            .map(|step| {
+                json!({"t": "hist", "key": "weights", "x": step * 100, "at": step as f64 * 10.0,
+                    "lo": shift - 1.0 - step as f64, "hi": shift + 1.0 + step as f64, "bins": [1, 4, 9, 4, 1]})
+            })
+            .collect();
+        lines.push(json!({"t": "hist", "key": "losses", "lo": 0.0, "hi": 2.0, "bins": [5, 3, 1]}));
+        lines.push(json!({"t": "end", "status": "finished", "ended": 60.0}));
+        ids.push(send(&db, &p, json!({"variant": variant, "started": 0.0}), lines).await);
+    }
+    let run = read::run_json(&db, &ids[0]).await.unwrap().unwrap();
+    let around = model::around(&db, "UTC", &ids[0]).await.unwrap().unwrap();
+    let points = read::points(&db, &ids[0]).await.unwrap();
+    let draw =
+        |look: &View| view::run(&run, &points, &around, &view::Files::none(), look).into_string();
+    let asked = |name: &'static str, value: &'static str| {
+        View::read(&move |part| (part == name).then(|| value.to_string()))
+    };
+
+    // Bands: a band for everything, one for the middle 90%, and the median inside the
+    // middle half. The one without a step is bars, whatever is asked for.
+    let html = draw(&View::default());
+    assert!(
+        html.contains(">distributions<")
+            && html.contains(&format!("href=\"/r/{}?dist=heat\"", ids[0]))
+    );
+    for band in ["all", "middle 90%", "median, middle half"] {
+        assert!(html.contains(&format!("data-band=\"{band}\"")), "{band}");
+    }
+    assert_eq!(html.matches("data-n=\"median, middle half\"").count(), 1);
+    assert_eq!(html.matches("class=\"bars c0\"").count(), 1);
+    assert!(html.contains("9 values") && html.contains(">log counts<"));
+    // Heat: patches under the median, no bands.
+    let heat = draw(&asked("dist", "heat"));
+    assert!(heat.contains("class=\"hq q6\"") && heat.contains("data-n=\"median\""));
+    assert!(!heat.contains("data-band=\"all\""));
+    // One step: the last unless another is asked for, the steps to move over under it, and
+    // every step's bars for the script.
+    let bars = draw(&asked("dist", "hist"));
+    assert!(bars.contains("data-pin=\"2\"") && bars.contains("step <b>200</b>"));
+    assert!(bars.contains("data-bars=\"0:") && bars.contains(";100:") && bars.contains(";200:"));
+    let look = View::read(&|part| match part {
+        "dist" => Some("hist".into()),
+        "at" => Some("90".into()),
+        _ => None,
+    });
+    let pinned = draw(&look);
+    assert!(pinned.contains("data-pin=\"1\"") && pinned.contains("step <b>100</b>"));
+    assert!(pinned.contains(&format!("href=\"/r/{}?dist=hist&amp;at=200\"", ids[0])));
+    // Along time: the same snapshots at their times.
+    let timed = draw(&asked("on", "time"));
+    assert!(timed.contains("data-ax=\"lin 0 e 0\"") && timed.contains("data-band=\"all\""));
+
+    // Compared: one outline per run, the first distribution unless another is named.
+    let mut runs = Vec::new();
+    for id in &ids {
+        runs.push(compare::Run {
+            json: read::run_json(&db, id).await.unwrap().unwrap(),
+            points: read::points(&db, id).await.unwrap(),
+            files: Vec::new(),
+        });
+    }
+    let rows = compare::rows(&runs);
+    let html = compare::view(&runs, &rows, &[], None, &View::default(), 0.0).into_string();
+    assert!(html.contains("<h2>losses</h2>") && html.contains("of 2 runs at one step"));
+    assert_eq!(html.matches("<path class=\"ln c").count(), 2);
+    let html = compare::view(&runs, &rows, &[], None, &asked("of", "weights"), 0.0).into_string();
+    assert!(html.contains("<h2>weights</h2>") && html.contains("step <b>200</b>"));
+    assert!(html.contains("at=100&amp;of=weights"));
 }

@@ -23,7 +23,12 @@ pub struct Line {
     /// A curve read against another axis than the one the chart shows: its own lowest and
     /// highest. It is drawn faint and fitted to the plot's height, for its shape alone.
     pub own: Option<(f64, f64)>,
+    /// Only its band is drawn: the line through it belongs to another.
+    pub bare: bool,
 }
+
+/// A patch of a plot between two x and two y, filled by how much lies there: 0 to 6.
+pub type Cell = (f64, f64, f64, f64, u8);
 
 /// At most this many places are drawn of one curve: about two for each pixel across.
 pub const DRAWN: usize = 600;
@@ -420,6 +425,7 @@ impl Line {
                 Vec::new()
             },
             own: None,
+            bare: false,
         }
     }
 
@@ -553,6 +559,34 @@ pub struct View {
     pub zoom: Option<(f64, f64, String)>,
     /// `latest`: only the newest part of each curve, following it as it grows.
     pub latest: bool,
+    /// `dist`: how distributions are drawn.
+    pub shape: Shape,
+    /// `at`: the step whose histogram is shown.
+    pub at: Option<f64>,
+    /// `logc`: how much lies in a bin on a log scale.
+    pub logc: bool,
+    /// `of`: where runs are compared, the distribution laid over itself run by run.
+    pub of: Option<String>,
+}
+
+/// How a distribution over steps is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shape {
+    /// The median inside bands for the middle half, the middle nine tenths and everything.
+    #[default]
+    Bands,
+    /// Steps across, values up, colour for how much lies there.
+    Heat,
+    /// One step as bars.
+    Bars,
+}
+
+impl Shape {
+    pub const ALL: [(Shape, &'static str, &'static str); 3] = [
+        (Shape::Bands, "", "bands"),
+        (Shape::Heat, "heat", "heat"),
+        (Shape::Bars, "hist", "one step"),
+    ];
 }
 
 /// The share of a curve's x that `latest` shows.
@@ -633,11 +667,21 @@ impl View {
             },
             zoom,
             latest: part("latest").as_deref() == Some("1"),
+            shape: match part("dist").as_deref() {
+                Some("heat") => Shape::Heat,
+                Some("hist") => Shape::Bars,
+                _ => Shape::Bands,
+            },
+            at: part("at")
+                .and_then(|at| at.parse::<f64>().ok())
+                .filter(|at| at.is_finite()),
+            logc: part("logc").as_deref() == Some("1"),
+            of: part("of").filter(|of| !of.is_empty()),
         }
     }
 
     /// The parts of an address that say this, in a fixed order. None: left out.
-    pub fn parts(&self) -> [(&'static str, Option<String>); 10] {
+    pub fn parts(&self) -> [(&'static str, Option<String>); 14] {
         let zoom = self.zoom.as_ref();
         [
             ("log", listed(&self.logs)),
@@ -658,6 +702,21 @@ impl View {
             ("x", zoom.map(|(from, to, _)| format!("{from},{to}"))),
             ("by", zoom.map(|z| z.2.clone()).filter(|by| !by.is_empty())),
             ("latest", self.latest.then(|| "1".to_string())),
+            (
+                "dist",
+                Shape::ALL
+                    .iter()
+                    .find(|s| s.0 == self.shape && !s.1.is_empty())
+                    .map(|s| s.1.to_string()),
+            ),
+            (
+                "at",
+                self.at
+                    .filter(|_| self.shape == Shape::Bars || self.of.is_some())
+                    .map(|at| format!("{at}")),
+            ),
+            ("logc", self.logc.then(|| "1".to_string())),
+            ("of", self.of.clone()),
         ]
     }
 
@@ -776,6 +835,8 @@ pub struct Look<'a> {
     /// The name of the x-axis, such as "examples" or "~time". Charts along the same axis
     /// share the hover line and the zoom.
     pub by: &'a str,
+    /// Patches drawn under the lines: a distribution as heat.
+    pub cells: &'a [Cell],
 }
 
 /// Four hues, then the same four dashed, then grey.
@@ -788,7 +849,7 @@ pub fn class(colour: Option<usize>) -> (&'static str, bool) {
 
 /// A switch: a small square and a word, hollow when off and filled when on, like the
 /// swatches of a legend. `href` is the same screen with it flipped.
-fn switch(words: &str, on: bool, href: &str, says: &str) -> Markup {
+pub fn switch(words: &str, on: bool, href: &str, says: &str) -> Markup {
     html! { a.tog.on[on] href=(href) title=(says) aria-pressed=(if on { "true" } else { "false" }) { i {} (words) } }
 }
 
@@ -1033,6 +1094,27 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     if left > 0.0 {
         let _ = write!(svg, r#"<path class="g" d="M{:.1} 0V1000"/>"#, left * 10.0);
     }
+    // Heat: one path per depth of colour, every patch of that depth in it.
+    let mut depths: [String; 7] = Default::default();
+    for (from, to, low, high, depth) in look.cells {
+        let (a, b) = (
+            px(*from).clamp(0.0, 100.0) * 10.0,
+            px(*to).clamp(0.0, 100.0) * 10.0,
+        );
+        let (top, bottom) = (
+            py(*high).clamp(0.0, 100.0) * 10.0,
+            py(*low).clamp(0.0, 100.0) * 10.0,
+        );
+        if b > a && bottom > top {
+            let _ = write!(
+                depths[usize::from(*depth).min(6)],
+                "M{a:.1} {top:.1}H{b:.1}V{bottom:.1}H{a:.1}Z"
+            );
+        }
+    }
+    for (depth, d) in depths.iter().enumerate().filter(|(_, d)| !d.is_empty()) {
+        let _ = write!(svg, r#"<path class="hq q{depth}" d="{d}"/>"#);
+    }
     // Grey first and the first row last, so the rows a reader looks at first lie on top.
     let order = || {
         lines
@@ -1144,7 +1226,7 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
                 d.join(" ")
             );
         }
-        if !line.points.is_empty() {
+        if !line.points.is_empty() && !line.bare {
             let d: Vec<String> = line.points.iter().map(|p| at(line, p.0, p.1)).collect();
             let _ = write!(
                 svg,
@@ -1158,7 +1240,7 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
     // Where each coloured line ends: a dot, and a name on the highest and the lowest.
     let ends: Vec<(&Line, f64, f64)> = lines
         .iter()
-        .filter(|l| l.class != "cg" && l.own.is_none())
+        .filter(|l| l.class != "cg" && l.own.is_none() && !l.bare)
         .filter_map(|l| l.points.last().map(|p| (l, p.0, p.1)))
         .collect();
     let top = ends
@@ -1241,6 +1323,7 @@ mod tests {
             range: Vec::new(),
             raw: Vec::new(),
             own: None,
+            bare: false,
         }
     }
 
@@ -1269,6 +1352,7 @@ mod tests {
         on: On::Own,
         offset: 0.0,
         by: "",
+        cells: &[],
     };
     const LOG: Look = Look {
         log: true,

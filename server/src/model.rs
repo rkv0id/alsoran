@@ -37,6 +37,10 @@ pub struct Ask {
     pub x: Option<String>,
     pub by: Option<String>,
     pub latest: Option<String>,
+    pub dist: Option<String>,
+    pub at: Option<String>,
+    pub logc: Option<String>,
+    pub of: Option<String>,
     /// "search": the experiment as a search over its settings.
     pub view: Option<String>,
     /// In the search view: "high" when the highest result is the best, the two settings of
@@ -61,6 +65,10 @@ impl Ask {
                 "x" => &self.x,
                 "by" => &self.by,
                 "latest" => &self.latest,
+                "dist" => &self.dist,
+                "at" => &self.at,
+                "logc" => &self.logc,
+                "of" => &self.of,
                 _ => &None,
             }
             .clone()

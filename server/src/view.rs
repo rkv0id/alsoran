@@ -443,8 +443,9 @@ pub fn experiment(e: &Experiment, ask: &Ask, files: &Files) -> Markup {
                                     range: Vec::new(),
                                     raw: if look.smooth.on() && s.points.len() >= 3 { s.points.iter().map(|p| (p.0, p.1)).collect() } else { Vec::new() },
                                     own: None,
+                                    bare: false,
                                 }
-                            }).collect::<Vec<_>>(), chart.x, chart.y, chart::Look { named: true, log, logx, on, offset: 0.0, by }))
+                            }).collect::<Vec<_>>(), chart.x, chart.y, chart::Look { named: true, log, logx, on, offset: 0.0, by, cells: &[] }))
                             div.legend {
                                 @for s in chart.series.iter().filter(|s| s.colour.is_some()) {
                                     span { (swatch(s.colour)) (s.variant) }
@@ -922,6 +923,7 @@ pub fn run(
                     }
                 }
                 (run_charts(id, run, points, around, look))
+                (run_dists(id, run, points, around, look))
 
             }
             div.col {
@@ -989,8 +991,106 @@ fn groups<'a>(points: &'a crate::read::Points, around: &'a Around) -> Vec<Group<
     out
 }
 
-/// The most charts a run's screen draws.
+/// The most charts a run's screen draws, and the most distributions.
 const CHARTS: usize = 12;
+
+/// Some curve or distribution has its points' times: the screen can run along time.
+fn timed(points: &crate::read::Points) -> bool {
+    points.curves.values().any(|c| !c.ts.is_empty())
+        || points.dists.values().any(|d| !d.ts.is_empty())
+}
+
+/// The distributions of a run: what it logged as histograms, each read the way the line of
+/// choices above them says.
+fn run_dists(
+    id: &str,
+    run: &Value,
+    points: &crate::read::Points,
+    around: &Around,
+    look: &chart::View,
+) -> Markup {
+    use chart::{On, Shape};
+    if points.dists.is_empty() {
+        return html! {};
+    }
+    let here = |look: &chart::View| {
+        let query = look.query();
+        if query.is_empty() {
+            format!("/r/{id}")
+        } else {
+            format!("/r/{id}?{query}")
+        }
+    };
+    let started = run["started"].as_f64().unwrap_or(0.0);
+    let on = if timed(points) { look.on } else { On::Own };
+    let by = on.by(None);
+    let drawn: Vec<(&String, bool, Option<crate::dist::Drawn>)> = points
+        .dists
+        .iter()
+        .take(CHARTS)
+        .map(|(key, dist)| {
+            let xs = match on {
+                On::Own => Some(std::borrow::Cow::Borrowed(dist.xs.as_slice())),
+                _ if dist.ts.is_empty() => None,
+                On::Elapsed => Some(std::borrow::Cow::Borrowed(dist.ts.as_slice())),
+                On::Clock => Some(std::borrow::Cow::Owned(
+                    dist.ts.iter().map(|t| started + t).collect(),
+                )),
+            };
+            let drawn = xs.as_ref().and_then(|xs| {
+                crate::dist::draw(key, dist, xs, look, on, around.offset, by, &here)
+            });
+            (key, xs.is_some(), drawn)
+        })
+        .collect();
+    let over_steps = points.dists.values().any(|d| d.xs.len() > 1);
+    let counted = drawn
+        .iter()
+        .any(|d| d.2.as_ref().is_some_and(|d| d.counted));
+    html! {
+        div.strip {
+            div.view {
+                span.opts {
+                    span { "distributions" }
+                    @if over_steps {
+                        @for (shape, _, words) in Shape::ALL {
+                            a.on[look.shape == shape] href=(here(&chart::View { shape, ..look.clone() })) aria-current=[(look.shape == shape).then_some("true")] { (words) }
+                        }
+                    }
+                }
+                @if counted {
+                    (chart::switch("log counts", look.logc, &here(&chart::View { logc: !look.logc, ..look.clone() }), "How much lies in each bin, on a log scale"))
+                }
+            }
+        }
+        div.two {
+            @for (key, timed, drawn) in &drawn {
+                section.panel {
+                    header {
+                        h2 { (key) }
+                        span.togs {
+                            (chart::switch("log y", look.log(key), &here(&look.switched(key)), "The values on a log axis"))
+                            @if drawn.as_ref().is_some_and(|d| d.tails) || look.whole_y(key) {
+                                (chart::switch("tails", look.whole_y(key), &here(&look.switched_all(key)), "Stretch the axis to every value, instead of the middle 90%"))
+                            }
+                        }
+                    }
+                    @match drawn {
+                        Some(drawn) => {
+                            (drawn.plot)
+                            div.foot {
+                                div.legend { (drawn.legend) }
+                                span.by { @if drawn.alone { "values" } @else { @match on { On::Own => "steps", On::Elapsed => "time since the start", On::Clock => "time of day" } } }
+                            }
+                        }
+                        None => p.small { @if *timed { "Nothing in this stretch." } @else { "No times: these were sent without them." } },
+                    }
+                }
+            }
+        }
+        @if points.dists.len() > CHARTS { p.small { "The first " (CHARTS) " distributions are drawn." } }
+    }
+}
 
 /// The charts of a run under the strip that changes them all.
 fn run_charts(
@@ -1011,7 +1111,7 @@ fn run_charts(
     };
     let groups = groups(points, around);
     let started = run["started"].as_f64().unwrap_or(0.0);
-    let timed = points.curves.values().any(|c| !c.ts.is_empty());
+    let timed = timed(points);
     let on = if timed { look.on } else { On::Own };
     // What the metrics' own x is called on the strip: its name when they agree on one.
     let mut names: Vec<&str> = groups.iter().filter_map(|g| g.by).collect();
@@ -1029,7 +1129,7 @@ fn run_charts(
             .and_then(|m| m.unit.as_ref())
     };
     html! {
-        @if !groups.is_empty() {
+        @if !groups.is_empty() || !points.dists.is_empty() {
             (chart::strip(look, &format!("/r/{id}"), &[], &here, chart::Strip {
                 ons: if timed { &On::ALL } else { &[] },
                 own,
@@ -1083,7 +1183,7 @@ fn run_charts(
                     } @else {
                         @let (xs, ys) = chart::span(&lines, look.whole_y(read));
                         (chart::lines(group.name, &lines, range.unwrap_or(xs), ys, chart::Look {
-                            named: false, log: look.log(read), logx, on, offset: around.offset, by,
+                            named: false, log: look.log(read), logx, on, offset: around.offset, by, cells: &[],
                         }))
                     }
                     @let words = match on { On::Own => group.by.unwrap_or(""), On::Elapsed => "time since the start", On::Clock => "time of day" };
