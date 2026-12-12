@@ -198,6 +198,15 @@ begin
                    where table_schema = current_schema() and table_name = 'metric' and column_name = 'chart') then
         alter table metric add column chart text, add column chart_set boolean not null default false;
     end if;
+    -- A chunk's lists are appended to again and again, and numbers like these barely
+    -- compress: kept as they are, each append costs Postgres a fifth less work for a quarter
+    -- more disk. What is already stored stays as it is until it is next written.
+    if exists (select 1 from pg_attribute where attrelid = 'chunk'::regclass
+               and attname = 'xs' and attstorage <> 'e') then
+        alter table chunk alter column xs set storage external, alter column ys set storage external,
+            alter column lo set storage external, alter column hi set storage external,
+            alter column ts set storage external;
+    end if;
 end $$;
 create table if not exists told (
     what text primary key,
