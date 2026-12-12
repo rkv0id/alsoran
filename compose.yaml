@@ -18,7 +18,6 @@ services:
       retries: 30
   alsoran:
     image: ghcr.io/rkv0id/alsoran:0.1.3
-    platform: linux/amd64 # the only build so far; Apple silicon runs it emulated
     depends_on:
       db:
         condition: service_healthy

@@ -30,7 +30,7 @@ python3 demo/seed.py
 
 Then open http://localhost:8080. That is alsoran with a Postgres of its own, listening on this
 machine only, filled with made-up experiments. Files are off until it has an S3 store. The image
-is built for x86-64; Apple silicon runs it emulated.
+is built for x86-64 and for ARM.
 
 ## Send a run
 
@@ -38,7 +38,7 @@ is built for x86-64; Apple silicon runs it emulated.
 pip install alsoran
 ```
 
-Wheels for Linux x86-64 and Apple silicon, Python 3.9 and later.
+Wheels for Linux on x86-64 and ARM and for Apple silicon, Python 3.9 and later.
 
 ```python
 import alsoran

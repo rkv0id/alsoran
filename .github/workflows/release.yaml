@@ -1,4 +1,4 @@
-# A version tag (v0.1.0) builds the image and pushes it to ghcr as 0.1.0.
+# A version tag (v0.1.0) builds the image for x86-64 and for ARM and pushes both to ghcr as 0.1.0.
 # With the repository variable PUBLISH set to "true" it also publishes the crate and the wheels.
 # Neither registry gets a token: crates.io and PyPI both trust this workflow by its identity.
 # Before turning PUBLISH on: publish the crate once by hand (cargo publish -p alsoran), then name
@@ -7,38 +7,105 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Run by hand, it builds everything and publishes nothing: both images and all the wheels.
+  workflow_dispatch:
 permissions:
   contents: read
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
 jobs:
+  # One image per processor, each built on a runner of its own kind: nothing is emulated.
   image:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - on: ubuntu-24.04
+            platform: linux/amd64
+          - on: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.on }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build only
+        if: github.event_name != 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          push: false
+      # Pushed without a tag, by its digest. The next job joins the two under one name.
+      - name: Build and push by digest
+        if: github.event_name == 'push'
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep the digest
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: digest-${{ matrix.on }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # The two images under one name and the version: a pull takes the one for its processor.
+  manifest:
+    if: github.event_name == 'push'
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
       - name: The tag without its v
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.version }}
+      - name: Join the images
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          docker buildx imagetools create -t "$IMAGE:${{ steps.tag.outputs.version }}" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.version }}"
 
   wheels:
-    if: vars.PUBLISH == 'true'
+    if: vars.PUBLISH == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - on: ubuntu-latest
             target: x86_64
+          - on: ubuntu-24.04-arm
+            target: aarch64
           - on: macos-latest
             target: aarch64
     runs-on: ${{ matrix.on }}
@@ -52,11 +119,11 @@ jobs:
           args: --out dist
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ matrix.target }}
+          name: wheel-${{ matrix.on }}
           path: python/dist
 
   pypi:
-    if: vars.PUBLISH == 'true'
+    if: vars.PUBLISH == 'true' && github.event_name == 'push'
     needs: wheels
     runs-on: ubuntu-latest
     environment: release
@@ -71,7 +138,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   crate:
-    if: vars.PUBLISH == 'true'
+    if: vars.PUBLISH == 'true' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: release
     permissions:
