@@ -178,6 +178,7 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .ln.guest { stroke-width: 1.25; opacity: .5; }
 .ln.raw.guest { opacity: .2; }
 .bd { fill: var(--c); opacity: .13; }
+.bd.rg { opacity: 1; fill-opacity: .13; stroke: var(--c); stroke-opacity: .3; stroke-width: 1; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .chart > span { position: absolute; font-size: 12px; line-height: 1; color: var(--soft); white-space: nowrap; }
 .chart .yt { right: 100%; margin-right: 6px; transform: translateY(-50%); }
 .chart .xt { top: 100%; margin-top: 7px; transform: translateX(-50%); }

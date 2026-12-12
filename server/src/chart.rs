@@ -1189,10 +1189,12 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
         } else {
             String::new()
         };
+        // A band of lowest and highest values gets an edge, so a spike one stretch wide shows.
         let _ = write!(
             svg,
-            r#"<path class="bd {}"{told} d="M{}Z"/>"#,
+            r#"<path class="bd {}{}"{told} d="M{}Z"/>"#,
             line.class,
+            if ranged { " rg" } else { "" },
             d.join(" ")
         );
     }
@@ -1570,7 +1572,7 @@ mod tests {
         )
         .into_string();
         // The band runs along the highest values and back along the lowest.
-        assert!(drawn.contains(r#"class="bd c0" data-band="a" data-cut="" d="M0.0 0.0 500.0 500.0 1000.0 400.0 1000.0 600.0 500.0 500.0 0.0 1000.0Z""#), "{drawn}");
+        assert!(drawn.contains(r#"class="bd c0 rg" data-band="a" data-cut="" d="M0.0 0.0 500.0 500.0 1000.0 400.0 1000.0 600.0 500.0 500.0 0.0 1000.0Z""#), "{drawn}");
         assert!(!drawn.contains("data-of"));
         assert!(drawn.contains(r#"data-ax="lin 0 n 0""#));
 
