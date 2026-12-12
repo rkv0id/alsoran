@@ -224,26 +224,51 @@ const listen = (chart) => {
 const search = (root) => {
   const panels = [...root.querySelectorAll(".search")].filter((panel) => !panel.dataset.wired);
   if (!panels.length) return;
+  // What every trial is, once for the screen; where each sits on each plot; its row and line.
+  const said = JSON.parse(document.querySelector("script.trials")?.textContent || '{"names":[],"trials":[]}');
+  const plots = [...document.querySelectorAll(".search .sp[data-xy]")].map((el) => ({
+    el,
+    places: el.dataset.xy.split(",").map((place) => (place ? place.split(" ").map(Number) : null)),
+    mark: el.querySelector("i.mark") || el.appendChild(make("i", "mark")),
+  }));
   const rows = new Map([...document.querySelectorAll(".trials tr[data-i]")].map((row) => [row.dataset.i, row]));
+  const lines = new Map([...document.querySelectorAll(".search path.pl[data-i]")].map((line) => [line.dataset.i, line]));
   const tip = document.querySelector(".stip") || document.body.appendChild(make("div", "stip"));
   let hot = null;
+  // The trial whose dot is nearest the pointer on a plot, within a few pixels.
+  const nearest = (plot, event) => {
+    const box = plot.el.getBoundingClientRect();
+    const px = event.clientX - box.left, py = event.clientY - box.top;
+    let best = null, reach = 10 * 10;
+    plot.places.forEach((place, i) => {
+      if (!place) return;
+      const dx = (place[0] / 1000) * box.width - px, dy = (place[1] / 1000) * box.height - py;
+      if (dx * dx + dy * dy <= reach) { reach = dx * dx + dy * dy; best = String(i); }
+    });
+    return best;
+  };
   const light = (i, event) => {
     if (hot !== i) {
       for (const el of document.querySelectorAll(".search .hot")) el.classList.remove("hot");
       hot = i;
-      const row = i === null ? null : rows.get(i);
-      tip.replaceChildren();
-      if (row) {
-        for (const el of document.querySelectorAll(`.search [data-i="${i}"]`)) el.classList.add("hot");
-        tip.append(make("b", "", row.dataset.name));
-        for (const line of row.dataset.tip.split("\n")) {
-          const [name, value] = line.split("\t");
-          const pair = make("div");
-          pair.append(make("span", "", name), value);
-          tip.append(pair);
-        }
+      const trial = i === null ? null : said.trials[Number(i)];
+      for (const plot of plots) {
+        const place = trial && plot.places[Number(i)];
+        plot.mark.style.display = place ? "block" : "none";
+        if (place) { plot.mark.style.left = `${place[0] / 10}%`; plot.mark.style.top = `${place[1] / 10}%`; }
       }
-      tip.style.display = row ? "block" : "none";
+      tip.replaceChildren();
+      if (trial) {
+        rows.get(i)?.classList.add("hot");
+        lines.get(i)?.classList.add("hot");
+        tip.append(make("b", "", trial[0]));
+        said.names.forEach((name, k) => {
+          const pair = make("div");
+          pair.append(make("span", "", name), trial[k + 2]);
+          tip.append(pair);
+        });
+      }
+      tip.style.display = trial ? "block" : "none";
     }
     if (event && hot !== null) {
       const box = tip.getBoundingClientRect();
@@ -255,14 +280,16 @@ const search = (root) => {
   for (const panel of panels) {
     panel.dataset.wired = "1";
     panel.addEventListener("pointermove", (event) => {
-      const mark = event.target.closest("[data-i]");
-      light(mark && !event.target.closest("a") ? mark.dataset.i : null, event);
+      const plot = plots.find((p) => p.el.contains(event.target));
+      const marked = event.target.closest("[data-i]");
+      light(plot ? nearest(plot, event) : marked && !event.target.closest("a") ? marked.dataset.i : null, event);
     });
     panel.addEventListener("pointerleave", () => light(null));
+    // A click on a dot or a line opens its run.
     panel.addEventListener("click", (event) => {
-      const mark = event.target.closest(".dt, .pl");
-      const link = mark && rows.get(mark.dataset.i)?.querySelector("a");
-      if (link) location.assign(link.href);
+      if (hot === null || event.target.closest("a, .axis, .view, details")) return;
+      if (!event.target.closest(".sp")) return;
+      location.assign(`/r/${encodeURIComponent(said.trials[Number(hot)][1])}`);
     });
   }
   const kept = () => (document.querySelector(".search[data-keep]")?.dataset.keep || "").split("|").filter(Boolean);

@@ -214,10 +214,11 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .sp .yt { right: 100%; margin-right: 6px; transform: translateY(-50%); }
 .sp .xt { top: 100%; margin-top: 7px; transform: translateX(-50%); max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
 .sp::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; border-bottom: 1px solid var(--line); pointer-events: none; }
-.dt { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--c); transform: translate(-50%, -50%); cursor: pointer; }
-.dt.far { background: var(--panel); box-shadow: inset 0 0 0 1.5px var(--c); }
-.dt.out { opacity: .16; }
-.dt.hot { z-index: 1; width: 11px; height: 11px; opacity: 1; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); }
+.sp .dt { fill: none; stroke: var(--c); stroke-width: 7; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.sp .dt.hole { stroke: var(--panel); stroke-width: 3.5; }
+.sp g.out { opacity: .16; }
+.sp[data-xy] { cursor: pointer; }
+.sp .mark { position: absolute; z-index: 1; display: none; width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); transform: translate(-50%, -50%); pointer-events: none; }
 .pl { fill: none; stroke: var(--c); stroke-width: 1; stroke-linejoin: round; vector-effect: non-scaling-stroke; cursor: pointer; opacity: .3; }
 .pl.q5 { opacity: .5; } .pl.q6 { opacity: .85; }
 .pl.out { stroke: var(--soft); opacity: .1; }
@@ -248,7 +249,6 @@ th.plot > div { display: flex; justify-content: space-between; margin: 0 -8px; }
 .trials td { height: 30px; }
 .trials th { white-space: nowrap; }
 .trials .who { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 500; }
-.trials:not(.all) .rest { display: none; }
 .trials tr.hot td { background: var(--faint); }
 .stip { position: fixed; z-index: 9; display: none; pointer-events: none; background: var(--panel); border: 1px solid var(--line); padding: 6px 9px; font-size: 13px; line-height: 1.5; white-space: nowrap; box-shadow: 0 6px 18px rgb(0 0 0 / .18); }
 .stip b { display: block; font-weight: 600; }

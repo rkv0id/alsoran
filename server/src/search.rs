@@ -17,6 +17,7 @@ pub const AXES: usize = 8;
 pub const LISTED: usize = 40;
 /// The steps of the colour that says how good a result is.
 const STEPS: usize = 7;
+const STEP_CLASSES: [&str; STEPS] = ["q0", "q1", "q2", "q3", "q4", "q5", "q6"];
 /// A setting of numbers that takes this many values or fewer is marked at each of them.
 const FEW: usize = 6;
 /// The name the result goes by where a kept range is written down.
@@ -465,25 +466,60 @@ fn class(colour: Option<usize>) -> &'static str {
     crate::chart::class(colour).0
 }
 
-/// One dot per trial. `x` and `y` give each trial's place from 0 to 1, or nothing.
+/// The dots of a plot as one picture: a path per colour, the trials left out first and the
+/// better ones last, so they lie on top. Beside it, each trial's place on the plot in tenths
+/// of a percent, in the order the trials ran, for the hover to find and light them.
 fn dots(
     s: &Search,
     colours: &BTreeMap<&str, Option<usize>>,
     by_result: bool,
     at: &dyn Fn(usize) -> Option<(f64, f64, bool)>,
-) -> Markup {
-    // The trials left out go first, so the kept ones lie on top; so do the better ones.
-    let mut order: Vec<usize> = (0..s.trials.len()).collect();
-    order.sort_by_key(|i| (s.trials[*i].kept, s.trials[*i].step));
-    html! {
-        @for i in order {
-            @let trial = &s.trials[i];
-            @if let Some((x, y, far)) = at(i) {
-                @let colour = if by_result { format!("q{}", trial.step) } else { class(colours.get(trial.run.variant.as_str()).copied().flatten()).to_string() };
-                i.dt.(colour).out[!trial.kept].far[far] data-i=(trial.at)
-                    style=(format!("left:{:.2}%;top:{:.2}%", inside(x), 100.0 - inside(y))) {}
-            }
+) -> (String, String) {
+    let mut groups: BTreeMap<(bool, usize, &str, bool), String> = BTreeMap::new();
+    let mut places = Vec::with_capacity(s.trials.len());
+    for (i, trial) in s.trials.iter().enumerate() {
+        let Some((x, y, far)) = at(i) else {
+            places.push(String::new());
+            continue;
+        };
+        let (x, y) = (
+            (inside(x) * 10.0).round() as i32,
+            ((100.0 - inside(y)) * 10.0).round() as i32,
+        );
+        let colour = if by_result {
+            STEP_CLASSES[trial.step.min(STEPS - 1)]
+        } else {
+            class(colours.get(trial.run.variant.as_str()).copied().flatten())
+        };
+        let _ = write!(
+            groups
+                .entry((trial.kept, trial.step, colour, far))
+                .or_default(),
+            "M{x} {y}h0"
+        );
+        places.push(format!("{x} {y}"));
+    }
+    // The trials left out are faded as one group, so a hollow dot stays hollow.
+    let (mut out, mut svg) = (String::new(), String::new());
+    for ((kept, _, colour, far), d) in &groups {
+        let into = if *kept { &mut svg } else { &mut out };
+        let _ = write!(into, r#"<path class="dt {colour}" d="{d}"/>"#);
+        if *far {
+            let _ = write!(into, r#"<path class="dt hole" d="{d}"/>"#);
         }
+    }
+    if !out.is_empty() {
+        svg = format!(r#"<g class="out">{out}</g>{svg}"#);
+    }
+    (svg, places.join(","))
+}
+
+/// A trial as the list and the hover name it: its variant, and its repeat when it has one.
+fn named(trial: &Trial) -> String {
+    if trial.run.label.is_empty() {
+        trial.run.variant.clone()
+    } else {
+        format!("{} · {}", trial.run.variant, trial.run.label)
     }
 }
 
@@ -579,15 +615,16 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
         if better {
             so_far = Some(trial.value);
         }
-        let x = inside((i as f64 + 0.5) / trials as f64) * 10.0;
-        let y = (100.0 - inside(s.up(so_far.unwrap_or(trial.value)))) * 10.0;
-        let _ = if i == 0 {
-            write!(best, "M{x:.1} {y:.1}")
-        } else {
-            write!(best, "H{x:.1}V{y:.1}")
-        };
+        // The line steps only where the best changes.
+        let x = (inside((i as f64 + 0.5) / trials as f64) * 10.0).round() as i32;
+        let y = ((100.0 - inside(s.up(so_far.unwrap_or(trial.value)))) * 10.0).round() as i32;
+        if i == 0 {
+            let _ = write!(best, "M{x} {y}");
+        } else if better {
+            let _ = write!(best, "H{x}V{y}");
+        }
     }
-    let _ = write!(best, "H{:.1}", inside(1.0) * 10.0);
+    let _ = write!(best, "H{}", (inside(1.0) * 10.0).round() as i32);
 
     // The parallel lines: an axis per setting, the result last.
     let columns = axes.len() + 1;
@@ -628,8 +665,11 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
             };
             match place {
                 Some(place) => {
-                    let (x, y) = (across(axis) * 10.0, (100.0 - inside(place)) * 10.0);
-                    let _ = write!(d, "{}{x:.1} {y:.1}", if pen_down { "L" } else { "M" });
+                    let (x, y) = (
+                        (across(axis) * 10.0).round() as i32,
+                        ((100.0 - inside(place)) * 10.0).round() as i32,
+                    );
+                    let _ = write!(d, "{}{x} {y}", if pen_down { "L" } else { "M" });
                     pen_down = true;
                 }
                 None => pen_down = false,
@@ -638,23 +678,56 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
         let out = if trial.kept { "" } else { " out" };
         let _ = write!(
             lines,
-            r#"<path class="pl q{}{out}" data-i="{}" d="{d}"/>"#,
-            trial.step, trial.at
+            r#"<path class="pl q{}{out}" data-i="{i}" d="{d}"/>"#,
+            trial.step
         );
     }
 
-    // The kept trials, the best first; then the ones left out, which the list does not show.
-    let mut listed: Vec<usize> = (0..trials).collect();
-    listed.sort_by(|a, b| {
-        let (a, b) = (&s.trials[*a], &s.trials[*b]);
-        let order = a.value.total_cmp(&b.value);
-        b.kept
-            .cmp(&a.kept)
-            .then(if s.high { order.reverse() } else { order })
-    });
+    // The kept trials, the best first, as far as the fold unless all are asked for.
     let all = ask.runs.is_some();
+    let mut listed: Vec<usize> = (0..trials).filter(|i| s.trials[*i].kept).collect();
+    listed.sort_by(|a, b| {
+        let order = s.trials[*a].value.total_cmp(&s.trials[*b].value);
+        if s.high {
+            order.reverse()
+        } else {
+            order
+        }
+    });
+    listed.truncate(if all { usize::MAX } else { LISTED });
+
+    // What the hover says of every trial, once for the whole screen: its name, its run, its
+    // result and its settings, as words.
+    let said: Vec<Vec<String>> = s
+        .trials
+        .iter()
+        .enumerate()
+        .map(|(i, trial)| {
+            [named(trial), trial.run.id.clone(), num(trial.value)]
+                .into_iter()
+                .chain(
+                    s.settings
+                        .iter()
+                        .take(SLICES)
+                        .map(|setting| setting.words(i)),
+                )
+                .collect()
+        })
+        .collect();
+    let heads: Vec<&str> = std::iter::once(column.label.as_str())
+        .chain(
+            s.settings
+                .iter()
+                .take(SLICES)
+                .map(|setting| setting.key.as_str()),
+        )
+        .collect();
+    let said = serde_json::json!({ "names": heads, "trials": said })
+        .to_string()
+        .replace('<', "\\u003c");
 
     html! {
+        script.trials type="application/json" { (PreEscaped(said)) }
         section.panel.search data-keep=(written(&s.keep).unwrap_or_default()) {
             header.wide {
                 h2 { (column.label) }
@@ -676,19 +749,19 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
                     @for setting in s.settings.iter().take(SLICES) {
                         div.slice {
                             div.cap { b { (setting.key) } (rho(setting.rho)) @if matches!(setting.scale, Scale::Log(..)) { span { "log" } } }
-                            div.sp data-k=(setting.key) {
-                                (svg(&rules(s, 3), &format!("{} against {}", column.label, setting.key)))
+                            @let (drawn, places) = dots(s, &colours, false, &|i| {
+                                let value = setting.values[i]?;
+                                let x = match &setting.scale {
+                                    // Dots of one name spread across its column, each always at the same place.
+                                    Scale::Names(names) => (value + 0.15 + 0.7 * scatter(s.trials[i].at)) / names.len() as f64,
+                                    scale => scale.place(value),
+                                };
+                                Some((x, s.up(s.trials[i].value), far(s.trials[i].value)))
+                            });
+                            div.sp data-k=(setting.key) data-xy=(places) {
+                                (svg(&format!("{}{drawn}", rules(s, 3)), &format!("{} against {}", column.label, setting.key)))
                                 (side(s, 3))
                                 (foot(setting, 3))
-                                (dots(s, &colours, false, &|i| {
-                                    let value = setting.values[i]?;
-                                    let x = match &setting.scale {
-                                        // Dots of one name spread across its column, each always at the same place.
-                                        Scale::Names(names) => (value + 0.15 + 0.7 * scatter(s.trials[i].at)) / names.len() as f64,
-                                        scale => scale.place(value),
-                                    };
-                                    Some((x, s.up(s.trials[i].value), far(s.trials[i].value)))
-                                }))
                             }
                         }
                     }
@@ -718,29 +791,29 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
                                 span.opts { span { "up" } (crate::chart::menu("Up", true, &choose(a, false))) }
                             }
                         }
-                        div.sp.tall data-k=(a.key) {
-                            (svg("", &format!("{} against {}, coloured by {}", b.key, a.key, column.label)))
+                        @let (drawn, places) = dots(s, &colours, true, &|i| {
+                            let spread = |scale: &Scale, value: f64, turn: usize| match scale {
+                                Scale::Names(names) => (value + 0.2 + 0.6 * scatter(s.trials[i].at + turn)) / names.len() as f64,
+                                scale => scale.place(value),
+                            };
+                            Some((spread(&a.scale, a.values[i]?, 0), spread(&b.scale, b.values[i]?, 7), false))
+                        });
+                        div.sp.tall data-k=(a.key) data-xy=(places) {
+                            (svg(&drawn, &format!("{} against {}, coloured by {}", b.key, a.key, column.label)))
                             @for (place, words) in b.marks(5, 0.08) { span.yt style=(format!("top:{:.2}%", 100.0 - inside(place))) { (words) } }
                             (foot(a, 5))
-                            (dots(s, &colours, true, &|i| {
-                                let spread = |scale: &Scale, value: f64, turn: usize| match scale {
-                                    Scale::Names(names) => (value + 0.2 + 0.6 * scatter(s.trials[i].at + turn)) / names.len() as f64,
-                                    scale => scale.place(value),
-                                };
-                                Some((spread(&a.scale, a.values[i]?, 0), spread(&b.scale, b.values[i]?, 7), false))
-                            }))
                         }
                         div.foot { (ramp(s)) span.by { (b.key) " up, " (a.key) " across" } }
                     }
                 }
                 section.panel.search {
                     header { h2 { "Order" } span.hint { "the result as the trials ran, and the best so far" } }
-                    div.sp.tall {
-                        (svg(&format!(r#"{}<path class="ln cg best" d="{best}"/>"#, rules(s, 4)), &format!("{} in the order the trials ran", column.label)))
+                    @let (drawn, places) = dots(s, &colours, false, &|i| Some(((i as f64 + 0.5) / trials as f64, s.up(s.trials[i].value), far(s.trials[i].value))));
+                    div.sp.tall data-xy=(places) {
+                        (svg(&format!(r#"{}<path class="ln cg best" d="{best}"/>{drawn}"#, rules(s, 4)), &format!("{} in the order the trials ran", column.label)))
                         (side(s, 4))
                         span.xt style=(format!("left:{:.2}%", inside(0.5 / trials as f64))) { "1" }
                         @if trials > 1 { span.xt style=(format!("left:{:.2}%", inside(1.0 - 0.5 / trials as f64))) { (num(trials as f64)) } }
-                        (dots(s, &colours, false, &|i| Some(((i as f64 + 0.5) / trials as f64, s.up(s.trials[i].value), far(s.trials[i].value)))))
                     }
                     div.foot { div.legend { span { i.sw.cg {} "best so far" } } span.by { "trial" } }
                 }
@@ -786,21 +859,12 @@ pub fn view(e: &Experiment, ask: &Ask, s: &Search, link: &Link) -> Markup {
                     th { (column.label) }
                 } }
                 tbody {
-                    @for (row, i) in listed.iter().enumerate() {
+                    @for i in &listed {
                         @let trial = &s.trials[*i];
-                        @let name = if trial.run.label.is_empty() { trial.run.variant.clone() } else { format!("{} · {}", trial.run.variant, trial.run.label) };
-                        @let tip = std::iter::once(format!("{}\t{}", column.label, num(trial.value)))
-                            .chain(s.settings.iter().take(SLICES).map(|setting| format!("{}\t{}", setting.key, setting.words(*i))))
-                            .collect::<Vec<_>>().join("\n");
-                        // Past the fold, and for a trial left out, a row carries only what the
-                        // hover needs.
-                        @let folded = !trial.kept || (row >= LISTED && !all);
-                        tr.rest[folded] hidden[!trial.kept] data-i=(trial.at) data-name=(name) data-tip=(tip) {
-                            td.l { a.who href=(format!("/r/{}", trial.run.id)) { @if !folded { i.sw.(class(colours.get(trial.run.variant.as_str()).copied().flatten())) {} (name) } } }
-                            @if !folded {
-                                @for setting in &axes { td { (setting.words(*i)) } }
-                                td { b { (num(trial.value)) } }
-                            }
+                        tr data-i=(i) {
+                            td.l { a.who href=(format!("/r/{}", trial.run.id)) { i.sw.(class(colours.get(trial.run.variant.as_str()).copied().flatten())) {} (named(trial)) } }
+                            @for setting in &axes { td { (setting.words(*i)) } }
+                            td { b { (num(trial.value)) } }
                         }
                     }
                 }

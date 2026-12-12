@@ -588,9 +588,22 @@ async fn an_experiment_reads_as_a_search_over_the_settings_that_differ() {
             && html.contains(">search</a>")
     );
     assert_eq!(html.matches("class=\"slice\"").count(), 2);
-    assert_eq!(html.matches("class=\"dt ").count(), 6 * 4);
+    // Each plot draws its dots as one picture and says where each trial sits, in the order
+    // they ran: two slices, the pair and the order, six trials each.
+    let places: Vec<&str> = html
+        .split(" data-xy=\"")
+        .skip(1)
+        .map(|rest| &rest[..rest.find('"').unwrap()])
+        .collect();
+    assert_eq!(places.len(), 4);
+    assert!(places
+        .iter()
+        .all(|p| p.split(',').filter(|xy| !xy.is_empty()).count() == 6));
+    assert!(html.contains("<path class=\"dt c0\" d=\"M"));
     assert_eq!(html.matches("class=\"pl ").count(), 6);
-    assert_eq!(html.matches(" data-name=\"random · seed ").count(), 6);
+    // What the hover says of each trial is written once, for the whole screen.
+    assert_eq!(html.matches("[\"random · seed ").count(), 6);
+    assert_eq!(html.matches("<tr data-i=").count(), 6);
     assert!(html.contains("ρ −0.14") && html.contains("6 trials"));
     // The highest as the best turns the order of the list.
     let high = Ask {
