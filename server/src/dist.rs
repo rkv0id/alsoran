@@ -440,7 +440,7 @@ pub fn draw(
                         }
                     }
                 },
-                legend: html! { span { "bars: the share of the values in each bin" @if snaps.len() == 1 { " · " (num(snaps[0].count)) " values" } } },
+                legend: html! { span { "share of the values in each bin" @if snaps.len() == 1 { ", of " (num(snaps[0].count)) } } },
                 tails,
                 counted: true,
                 alone: snaps.len() == 1,

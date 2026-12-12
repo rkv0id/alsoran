@@ -1084,7 +1084,7 @@ fn run_dists(
                             (drawn.plot)
                             div.foot {
                                 div.legend { (drawn.legend) }
-                                span.by { @if drawn.alone { "values" } @else { @match on { On::Own => "steps", On::Elapsed => "time since the start", On::Clock => "time of day" } } }
+                                span.by { @if !drawn.alone { @match on { On::Own => "steps", On::Elapsed => "time since the start", On::Clock => "time of day" } } }
                             }
                         }
                         None => p.small { @if *timed { "Nothing in this stretch." } @else { "No times: these were sent without them." } },
@@ -1292,7 +1292,7 @@ pub fn board(b: &crate::board::Board) -> Markup {
         main.board {
             div {
                 @if !b.live.is_empty() {
-                    (panel("Running now", "reloads every 30 s", html! {
+                    (panel("Running now", "kept up to date", html! {
                         div.live {
                             @for l in &b.live {
                                 a href=(format!("/p/{}/{}", l.project, l.name)) {

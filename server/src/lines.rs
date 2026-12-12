@@ -104,7 +104,7 @@ type Curves = BTreeMap<String, (Vec<f64>, Vec<f64>, Vec<f64>)>;
 /// How many stretches a curve keeps for each doubling of its length (ALSORAN_CURVE_DETAIL).
 pub static DETAIL: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 
-fn detail() -> i64 {
+pub fn detail() -> i64 {
     *DETAIL.get().unwrap_or(&L::CURVE_DETAIL)
 }
 

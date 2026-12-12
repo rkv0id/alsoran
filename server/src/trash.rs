@@ -512,14 +512,23 @@ fn meter(total: i64, titled: bool) -> Markup {
 
 pub fn view(s: &Storage) -> Markup {
     let things = s.trash.len();
-    let limits: [(&str, String); 12] = [
+    let detail = crate::lines::detail() as f64;
+    let limits: [(&str, String); 14] = [
         ("a file", "20 MB".into()),
         ("files of a run", L::RUN_FILES.to_string()),
         ("files of a page", L::PAGE_FILES.to_string()),
         ("files of one run or page, together", "200 MB".into()),
         ("numbers of a run", L::NUMBERS.to_string()),
         ("curves of a run", L::CURVES.to_string()),
-        ("points kept of a curve", "5,000".into()),
+        (
+            "points of a curve kept whole",
+            crate::stats::num(detail * 2.0),
+        ),
+        (
+            "then, each time it doubles",
+            format!("{} stretches", crate::stats::num(detail)),
+        ),
+        ("distributions of a run", L::DISTS.to_string()),
         ("a batch of lines", "1 MB".into()),
         ("a page", "50,000 characters".into()),
         ("a note", format!("{} characters", L::NOTE)),

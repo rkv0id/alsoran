@@ -647,7 +647,7 @@ async fn distributions_are_drawn_three_ways_and_laid_over_each_other() {
     }
     assert_eq!(html.matches("data-n=\"median, middle half\"").count(), 1);
     assert_eq!(html.matches("class=\"bars c0\"").count(), 1);
-    assert!(html.contains("9 values") && html.contains(">log counts<"));
+    assert!(html.contains("in each bin, of 9") && html.contains(">log counts<"));
     // Heat: patches under the median, no bands.
     let heat = draw(&asked("dist", "heat"));
     assert!(heat.contains("class=\"hq q6\"") && heat.contains("data-n=\"median\""));
