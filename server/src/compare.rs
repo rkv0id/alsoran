@@ -4,7 +4,7 @@
 use crate::chart::{self, Line};
 use crate::files::FileRow;
 use crate::model;
-use crate::stats::{decimals, fixed};
+use crate::stats::Column;
 use crate::view::swatch;
 use maud::{html, Markup};
 use serde_json::{json, Value};
@@ -271,8 +271,8 @@ pub fn view(
                     @if rows.differ.is_empty() { tr { td.l.soft colspan=(runs.len() + 1) { "None." } } }
                     tr.sec { td.l colspan=(runs.len() + 1) { b { "Numbers" } } }
                     @for (name, values) in &rows.numbers {
-                        @let places = values.iter().flatten().copied().map(decimals).max().unwrap_or(0);
-                        tr { td.l.soft title=(name) { (name) } @for value in values { td { (value.map_or_else(|| "–".into(), |v| fixed(v, places))) } } }
+                        @let column = Column::of(values.iter().flatten().copied());
+                        tr { td.l.soft title=(name) { (name) } @for value in values { td { (value.map_or_else(|| "–".into(), |v| column.words(v))) } } }
                     }
                     @if rows.numbers.is_empty() { tr { td.l.soft colspan=(runs.len() + 1) { "Nothing sent yet." } } }
                 }

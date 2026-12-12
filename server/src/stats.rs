@@ -106,6 +106,36 @@ pub fn num(value: f64) -> String {
     fixed(value, decimals(value))
 }
 
+/// How a column of figures is written so they line up: one count of decimals for all, unless
+/// some are too small for decimals to show, in which case each is written as `num` writes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    places: usize,
+    tiny: bool,
+}
+
+impl Column {
+    pub fn of(values: impl Iterator<Item = f64>) -> Column {
+        let mut column = Column {
+            places: 0,
+            tiny: false,
+        };
+        for value in values.filter(|v| v.is_finite()) {
+            column.places = column.places.max(decimals(value));
+            column.tiny |= value != 0.0 && value.abs() < 0.001;
+        }
+        column
+    }
+
+    pub fn words(&self, value: f64) -> String {
+        if self.tiny {
+            num(value)
+        } else {
+            fixed(value, self.places)
+        }
+    }
+}
+
 /// The marks of an axis as words. Written as plainly as `num` does when that tells them
 /// apart; when marks are close together, with as many more figures as it takes.
 pub fn labels(marks: &[f64]) -> Vec<String> {
@@ -546,6 +576,14 @@ mod tests {
     #[test]
     fn marks_that_are_close_are_still_told_apart() {
         assert_eq!(labels(&[0.0, 0.5, 1.0]), ["0", "0.5", "1"]);
+        // A column lines up its figures; one too small for decimals writes them all plainly.
+        let column = Column::of([0.5, 12.25, 3.0].into_iter());
+        assert_eq!([0.5, 12.25].map(|v| column.words(v)), ["0.50", "12.25"]);
+        let column = Column::of([0.0972, 4.4e-6, 0.0].into_iter());
+        assert_eq!(
+            [0.0972, 4.4e-6, 0.0].map(|v| column.words(v)),
+            ["0.0972", "4.4e−6", "0"]
+        );
         assert_eq!(
             labels(&[2.5e-4, 2.55e-4, 2.6e-4, 2.65e-4]),
             ["2.50e−4", "2.55e−4", "2.60e−4", "2.65e−4"]

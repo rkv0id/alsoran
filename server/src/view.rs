@@ -3,7 +3,7 @@
 use crate::assets;
 use crate::chart::{self, Line};
 use crate::model::{self, Around, Ask, Experiment, Listed, Variant};
-use crate::stats::{ago, decimals, duration, fixed, natural, num, plus_minus, signed, Stat};
+use crate::stats::{ago, duration, natural, num, plus_minus, signed, Column, Stat};
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -757,17 +757,10 @@ fn run_list(e: &Experiment) -> Markup {
         .chain((0..e.columns.len()).filter(|i| Some(*i) != e.focus))
         .take(5)
         .collect();
-    // One count of decimals per column, so the figures line up.
-    let places: Vec<usize> = columns
+    // One way of writing per column, so the figures line up.
+    let places: Vec<Column> = columns
         .iter()
-        .map(|i| {
-            e.runs
-                .iter()
-                .filter_map(|r| r.values[*i])
-                .map(decimals)
-                .max()
-                .unwrap_or(0)
-        })
+        .map(|i| Column::of(e.runs.iter().filter_map(|r| r.values[*i])))
         .collect();
     html! {
         form method="get" action="/compare" {
@@ -782,7 +775,7 @@ fn run_list(e: &Experiment) -> Markup {
                     td.mk title=(mark_words(run.mark)) { (mark(run.mark, 10)) }
                     td.l.id { a href=(format!("/r/{}", run.id)) { (run.variant) } }
                     td.l { (run.label) }
-                    @for (place, i) in columns.iter().enumerate() { td.x[place > 0] { (run.values[*i].map_or_else(|| "–".into(), |v| fixed(v, places[place]))) } }
+                    @for (place, i) in columns.iter().enumerate() { td.x[place > 0] { (run.values[*i].map_or_else(|| "–".into(), |v| places[place].words(v))) } }
                     td.when { (run.when.as_deref().unwrap_or("–")) }
                     td { (run.seconds.map_or_else(|| "–".into(), duration)) }
                     td.l.x { (mark_words(run.mark)) }
