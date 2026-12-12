@@ -22,7 +22,7 @@ except Exception as error:  # no build for this machine: runs do nothing, quietl
     print(f"alsoran: not recording ({error})", file=sys.stderr)
 
 __all__ = ["Run", "replay", "start"]
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 _live = []  # runs that have not ended; ended at exit
 _exit = {"hooked": False, "code": None, "error": None}

@@ -17,7 +17,7 @@ services:
       interval: 2s
       retries: 30
   alsoran:
-    image: ghcr.io/rkv0id/alsoran:0.2.0
+    image: ghcr.io/rkv0id/alsoran:0.2.1
     depends_on:
       db:
         condition: service_healthy
