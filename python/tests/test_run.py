@@ -176,21 +176,28 @@ def test_points_carry_their_time_and_metrics_their_chart(tmp_path):
     assert got["refused"] == 0
 
 
-def test_a_distribution_is_reduced_here_whatever_holds_the_values(tmp_path):
+def test_a_distribution_is_reduced_here_from_lists(tmp_path):
     run = alsoran.start("tests", "python-formats", url=URL, dir=tmp_path)
     run.histogram("flat", [0, 1, 2, 3], step=5)
     run.histogram("nested", [[0.0, 1.0], (2.0, float("nan")), "not a number"], step=5)
     run.histogram("nothing", [], step=5)
     run.histogram("nothing", object(), step=5)
+    run.finish()
+    dists = read(run.id)["dists"]
+    assert sorted(dists) == ["flat", "nested"]
+    assert (dists["flat"]["lo"], dists["flat"]["hi"], dists["flat"]["count"]) == ([0.0], [3.0], [4.0])
+    assert (dists["nested"]["hi"], dists["nested"]["count"], dists["nested"]["xs"]) == ([2.0], [3.0], [5.0])
+
+
+def test_a_distribution_is_reduced_here_from_arrays(tmp_path):
     numpy = pytest.importorskip("numpy")
+    run = alsoran.start("tests", "python-formats", url=URL, dir=tmp_path)
     run.histogram("array", numpy.arange(12, dtype="float32").reshape(3, 4), step=5)
     run.histogram("whole numbers", numpy.arange(12), step=5)
     run.finish()
     dists = read(run.id)["dists"]
-    assert sorted(dists) == ["array", "flat", "nested", "whole numbers"]
-    assert (dists["flat"]["lo"], dists["flat"]["hi"], dists["flat"]["count"]) == ([0.0], [3.0], [4.0])
-    assert (dists["nested"]["hi"], dists["nested"]["count"], dists["nested"]["xs"]) == ([2.0], [3.0], [5.0])
-    for key in ("array", "whole numbers"):
+    assert sorted(dists) == ["array", "whole numbers"]
+    for key in dists:
         assert (dists[key]["lo"], dists[key]["hi"], dists[key]["mean"]) == ([0.0], [11.0], [5.5])
 
 
