@@ -15,7 +15,7 @@ homelab, or costs me work or thought, it stays out. Forks are free.
 ## What it is not
 
 - A product. It is built for one person's lab work.
-- For production or live monitoring.
+- For production monitoring or alerts. A screen with a run still going keeps itself up to date; that is as far as it goes.
 - A place for accounts, tokens or teams. The private network is the door.
 - A log store or an error handler. Those stay in each project.
 - A judge. No winner, no rank, no significance.

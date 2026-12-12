@@ -406,6 +406,25 @@ async fn the_board_shows_what_runs_and_what_needs_a_look() {
 }
 
 #[test]
+fn a_screen_with_something_running_brings_itself_up_to_date() {
+    let frame = |refresh: bool| view::Frame {
+        title: "x".into(),
+        path: Vec::new(),
+        live: (1, 0),
+        refresh,
+        hover: false,
+    };
+    let page = |refresh: bool| view::page(&frame(refresh), maud::html! { main {} }).into_string();
+    // Running: the script asks again every five seconds; without scripts, a reload.
+    let live = page(true);
+    assert!(live.contains("<body data-live=\"5\">") && live.contains("/a/hover.js"));
+    assert!(live.contains("<noscript><meta http-equiv=\"refresh\" content=\"30\"></noscript>"));
+    // Nothing running: neither.
+    let still = page(false);
+    assert!(still.contains("<body>") && !still.contains("refresh") && !still.contains("hover.js"));
+}
+
+#[test]
 fn a_change_is_taken_only_from_alsoran_itself() {
     let host = Some("alsoran.tail1234.ts.net");
     assert!(!foreign(

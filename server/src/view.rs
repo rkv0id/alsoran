@@ -15,11 +15,15 @@ pub struct Frame {
     pub path: Vec<(String, String)>,
     /// Running and silent runs, everywhere.
     pub live: (i64, i64),
-    /// Reload every 30 s: something on this screen is still running.
+    /// Something on this screen is still running: the screen brings itself up to date every
+    /// few seconds, in place. Without scripts it reloads every 30 s.
     pub refresh: bool,
     /// The screen has charts: offer the hover script.
     pub hover: bool,
 }
+
+/// How often a screen with something running asks for itself again, in seconds.
+const LIVE: u32 = 5;
 
 pub fn page(frame: &Frame, body: Markup) -> Markup {
     html! {
@@ -36,10 +40,10 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                 meta name="theme-color" content="#f9fbfe" media="(prefers-color-scheme: light)";
                 meta name="theme-color" content="#12436f" media="(prefers-color-scheme: dark)";
                 link rel="stylesheet" href=(assets::CSS_HREF.as_str());
-                @if frame.refresh { meta http-equiv="refresh" content="30"; }
-                @if frame.hover { script src=(assets::HOVER_HREF.as_str()) defer {} }
+                @if frame.refresh { noscript { meta http-equiv="refresh" content="30"; } }
+                @if frame.hover || frame.refresh { script src=(assets::HOVER_HREF.as_str()) defer {} }
             }
-            body {
+            body data-live=[frame.refresh.then_some(LIVE)] {
                 header.bar {
                     a.wm href="/" aria-label="alsoran: all experiments" { (PreEscaped(assets::WORDMARK)) }
                     i.rule {}

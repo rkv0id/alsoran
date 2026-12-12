@@ -362,13 +362,75 @@ const wire = (root = document) => {
     form.addEventListener("change", () => go((ask) => ask.set("strength", form.elements.strength.value)));
     form.addEventListener("submit", (event) => { event.preventDefault(); form.dispatchEvent(new Event("change")); });
   }
-  // A menu closes when something else is clicked.
-  for (const menu of root.querySelectorAll("details.menu")) {
-    if (menu.dataset.wired) continue;
-    menu.dataset.wired = "1";
-    document.addEventListener("click", (event) => { if (!menu.contains(event.target)) menu.open = false; });
-    menu.addEventListener("keydown", (event) => { if (event.key === "Escape") menu.open = false; });
-  }
 };
+// A menu closes when something else is clicked, and on Escape.
+document.addEventListener("click", (event) => {
+  for (const menu of document.querySelectorAll("details.menu[open]")) if (!menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") for (const menu of document.querySelectorAll("details.menu[open]")) menu.open = false;
+});
 wire();
+
+// A screen with something still running brings itself up to date in place: it asks for
+// itself again every few seconds and swaps only the parts that changed, so the scroll, the
+// zoom and the open lists stay as they were. It rests while the tab is hidden, while a drag
+// is under way and while a menu is open.
+const every = Number(document.body.dataset.live) * 1000;
+if (every > 0) {
+  // The parts of a screen: the top bar, and under `main` every panel and everything that
+  // stands beside panels. What only holds panels is looked into, not swapped whole.
+  const within = (el) => [...el.children].flatMap((child) =>
+    (child.tagName !== "SECTION" && child.querySelector("section.panel") ? within(child) : [child]));
+  const parts = (doc) => [doc.querySelector("header.bar"), ...within(doc.querySelector("main"))];
+  const kind = (part) => part.tagName + "." + part.className;
+  let before = null, busy = false, held = false, timer = null;
+  addEventListener("pointerdown", () => { held = true; }, true);
+  addEventListener("pointerup", () => { held = false; }, true);
+  addEventListener("pointercancel", () => { held = false; }, true);
+  const resting = () => document.hidden || held || document.querySelector("details.menu[open]") || document.activeElement?.matches?.("input, textarea");
+  const swap = (old, fresh) => {
+    // What a reader opened stays open.
+    const open = [...old.querySelectorAll("details")].map((d) => d.open);
+    const next = document.importNode(fresh, true);
+    [...next.querySelectorAll("details")].forEach((d, i) => { if (open[i] !== undefined) d.open = open[i]; });
+    old.replaceWith(next);
+  };
+  const turn = async () => {
+    if (busy || resting()) return;
+    busy = true;
+    try {
+      const answer = await fetch(location.href, { headers: { accept: "text/html" }, cache: "no-store" });
+      if (!answer.ok) return;
+      const doc = new DOMParser().parseFromString(await answer.text(), "text/html");
+      const fresh = parts(doc), now = fresh.map((part) => part.outerHTML);
+      if (before && !resting()) {
+        const here = parts(document);
+        const same = here.length === fresh.length && before.length === fresh.length && here.every((part, i) => kind(part).startsWith(kind(fresh[i])));
+        if (same) {
+          fresh.forEach((part, i) => { if (now[i] !== before[i]) swap(here[i], part); });
+        } else {
+          // The screen's shape changed: a new chart, a new panel. All of it, then.
+          document.querySelector("main").replaceWith(document.importNode(doc.querySelector("main"), true));
+          document.querySelector("header.bar").replaceWith(document.importNode(doc.querySelector("header.bar"), true));
+        }
+        document.title = doc.title;
+        wire();
+      }
+      before = now;
+      // Nothing is running any more: the screen is as it will stay.
+      if (!doc.body.dataset.live) {
+        clearInterval(timer);
+        delete document.body.dataset.live;
+      }
+    } catch {
+      // The tracker is away or the network is: the next turn tries again.
+    } finally {
+      busy = false;
+    }
+  };
+  timer = setInterval(turn, every);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) turn(); });
+  turn();
+}
 }
