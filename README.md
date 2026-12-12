@@ -323,7 +323,7 @@ a time (a number, or a curve's last, lowest or highest value):
 - two settings against each other, coloured by the result;
 - the result in the order the trials ran, with the best so far;
 - a line per trial across every setting, where a drag along an axis keeps a range;
-- the trials as a list, the best first.
+- the trials kept, as a list, the best first.
 
 A trial lights up in every plot at once, and a click opens its run. The correlation describes;
 nothing here fits a model or names what matters.
@@ -396,7 +396,7 @@ start line. A run that turned beats off is given a day.
 
 Measured on an Intel N97 node of my cluster, with Postgres on network storage: 17,700 lines a
 second taken in, a run read back as JSON in 4 ms (13 ms with every point), memory under 10 MB.
-The binary is 6 MB.
+The binary is 6.5 MB.
 `bench/load.py` measures yours.
 
 ## Work on it
