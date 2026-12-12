@@ -403,7 +403,9 @@ button.link:hover { text-decoration: underline; }
 .md img + br { display: none; }
 .md code { font: 12.5px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--faint); padding: 0 4px; }
 .md pre code { border: 0; padding: 0; background: none; }
-.md td, .md th { height: auto; padding: 4px 6px; text-align: left; white-space: normal; border-top: 1px solid var(--line); }
+/* A table keeps its words whole; one too wide for its panel scrolls on its own. */
+.md table { display: block; max-width: 100%; overflow-x: auto; }
+.md td, .md th { height: auto; padding: 4px 6px; text-align: left; white-space: normal; overflow-wrap: break-word; border-top: 1px solid var(--line); }
 .md th { color: var(--soft); font-size: 13px; border-top: 0; }
 .md blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line); }
 
