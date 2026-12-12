@@ -394,9 +394,9 @@ start line. A run that turned beats off is given a day.
 
 ## How light
 
-Measured on an Intel N97 node of my cluster, with Postgres on network storage: 17,700 lines a
-second taken in, a run read back as JSON in 4 ms (13 ms with every point), memory under 10 MB.
-The binary is 6.5 MB.
+Measured on an Intel N97 node of my cluster, with Postgres on network storage: 16,000 lines a
+second taken in, a run read back as JSON in 4 ms (35 ms with every point kept), memory 2 MB after
+the load and 16 MB at most in any test so far. The binary is 6.5 MB.
 `bench/load.py` measures yours.
 
 ## Work on it
