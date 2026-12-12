@@ -107,8 +107,11 @@ async fn main() {
                 own.as_deref(),
                 &rules,
             );
-            if let Err(error) = pass.await {
-                eprintln!("alsoran: the minute pass: {error}");
+            // A pass that panics is caught too, so the next minute still comes.
+            match alsoran_server::Caught(Box::pin(pass)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => eprintln!("alsoran: the minute pass: {error}"),
+                Err(_) => eprintln!("alsoran: the minute pass broke; the next minute tries again"),
             }
         }
     });

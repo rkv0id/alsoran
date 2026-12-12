@@ -126,7 +126,49 @@ pub fn app(app: Arc<App>) -> Router {
         .fallback(|| async { missing() })
         .layer(middleware::from_fn(own_origin))
         .layer(DefaultBodyLimit::max(limits::BATCH_BYTES))
+        .layer(middleware::from_fn(mend))
         .with_state(app)
+}
+
+/// A request whose code panics answers 500, and the service goes on: the panic is caught
+/// here, around each request, instead of ending the process.
+pub async fn mend(request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    match Caught(Box::pin(next.run(request))).await {
+        Ok(response) => response,
+        Err(_) => {
+            eprintln!("alsoran: {path} broke; the service goes on");
+            let words = "Something broke here. alsoran is still up.";
+            if path.starts_with("/api/") {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": words })),
+                )
+                    .into_response()
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, view::broken_page(words)).into_response()
+            }
+        }
+    }
+}
+
+/// A future whose panic comes back as an error instead of unwinding further.
+pub struct Caught<'a, T>(pub std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>);
+
+impl<T> std::future::Future for Caught<'_, T> {
+    type Output = std::thread::Result<T>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        use std::task::Poll;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.0.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
 }
 
 /// A browser says where a request comes from. A change is taken only when that is alsoran

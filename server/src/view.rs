@@ -1231,6 +1231,21 @@ pub fn list(heading: &str, rows: &[Listed], with_project: bool) -> Markup {
     }
 }
 
+/// What a page that broke answers with.
+pub fn broken_page(words: &str) -> Markup {
+    let frame = Frame {
+        title: "Broken".into(),
+        path: Vec::new(),
+        live: (0, 0),
+        refresh: false,
+        hover: false,
+    };
+    page(
+        &frame,
+        html! { main.list { h1 { "This page broke" } p { (words) " " a href="/" { "All experiments" } } } },
+    )
+}
+
 pub fn missing_page() -> Markup {
     let frame = Frame {
         title: "Nothing here".into(),
