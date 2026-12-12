@@ -4,8 +4,9 @@
 </picture>
 
 A very light experiment tracker for one homelab. One small Rust service, Postgres for records,
-an S3 store for files. Runs send numbered lines; the tracker keeps them and shows them. It
-sorts, averages and subtracts. It never picks a winner.
+an S3 store for files. Runs send numbered lines; the tracker keeps them and shows them: curves
+on any axis, distributions over steps, a search over settings, runs side by side, live while
+they go. It sorts, averages and subtracts. It never picks a winner.
 
 ![An experiment in alsoran: the variant table, one chart, the run marks, what differs, files and a page](assets/experiment.png)
 
@@ -82,7 +83,8 @@ seconds, and `beats=False` for a run that will say nothing for a long time.
 |---|---|
 | `run.log(step, loss=0.3, acc=0.9)` | One point on each curve. Names that are not Python names go in a dict: `run.log(step, {"loss/train": 0.3})`. |
 | `run.number(key, value)` | A single number for the run, such as a final score. |
-| `run.metric(key, unit=, x_label=, summary=, read_at=)` | How a metric is read: its unit, what its x-axis counts, whether the table shows its `"last"`, `"min"` or `"max"`, and the x values at which the table also reads it (`read_at=[1000]` adds a column "loss @1,000"). |
+| `run.metric(key, unit=, x_label=, summary=, read_at=, chart=)` | How a metric is read: its unit, what its x-axis counts, whether the table shows its `"last"`, `"min"` or `"max"`, the x values at which the table also reads it (`read_at=[1000]` adds a column "loss @1,000"), and the chart it is drawn in: curves that name the same `chart` share one. |
+| `run.histogram(key, values, step=None)` | A distribution at a step: weights, gradients, per-example losses. `values` is a list, a numpy array or a torch tensor. It is reduced to 64 bins here; the values are never sent. Without a step it is one distribution for the run. |
 | `run.note(text)` | A note on the run, a small markdown page. It fills the note only while it is empty. |
 | `run.file(path, name=None)` | Sends a file with the run. It is copied aside at once, so the original may change or go. 20 MB at most. |
 | `run.finish()` | Ends the run as finished. Sends for at most five seconds, then leaves the rest in the file. |
@@ -91,6 +93,9 @@ seconds, and `beats=False` for a run that will say nothing for a long time.
 A run also ends by itself: finished on a clean exit, failed with the error's first line on an
 uncaught exception or a failing exit code. `with alsoran.start(...) as run:` does the same for
 a block.
+
+Every point and every histogram is stamped with the time since the run started, so a chart can
+run along its steps, along time, or along the clock.
 
 ### What a run records by itself
 
@@ -107,6 +112,85 @@ python -m alsoran replay
 ```
 
 Sent twice, a line counts once.
+
+### A search
+
+A grid, a random search or an optimiser's trials need nothing special: each trial is a run,
+its settings are its `config`, and the variant can name the method, so two methods compare as
+two variants. The experiment's screen then offers a search view.
+
+### With Lightning
+
+alsoran ships no hooks. This logger is the whole of it; paste it into your project. It was run
+against Lightning 2.6 when written.
+
+```python
+import alsoran
+from lightning.pytorch.loggers.logger import Logger
+from lightning.pytorch.utilities import rank_zero_only
+
+
+class Alsoran(Logger):
+    """Trainer(logger=Alsoran(project="brain", experiment="sweep", variant="wide"))"""
+    name, version = "alsoran", None
+
+    def __init__(self, **start):
+        super().__init__()
+        self.start, self.run = start, None
+
+    def begin(self, config=None):
+        if self.run is None:
+            self.run = alsoran.start(config=config, **self.start)
+        return self.run
+
+    @rank_zero_only
+    def log_hyperparams(self, params, *args, **kwargs):
+        self.begin(dict(params) if isinstance(params, dict) else vars(params))
+
+    @rank_zero_only
+    def log_metrics(self, metrics, step=None):
+        self.begin().log(step, {key: value for key, value in metrics.items() if key != "epoch"})
+
+    @rank_zero_only
+    def finalize(self, status):
+        if self.run is not None:
+            self.run.finish() if status == "success" else self.run.fail(status)
+```
+
+### With Hugging Face
+
+The same for a `Trainer`, as a callback. Pass `report_to="none"` in the training arguments so
+nothing else is written to. It was run against Transformers 5.27 when written.
+
+```python
+import alsoran
+from transformers import TrainerCallback
+
+
+class Alsoran(TrainerCallback):
+    """Trainer(..., callbacks=[Alsoran(project="brain", experiment="finetune")])"""
+
+    def __init__(self, **start):
+        self.start, self.run = start, None
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        if state.is_world_process_zero:
+            self.run = alsoran.start(config=args.to_sanitized_dict(), **self.start)
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if self.run is None:
+            return
+        logs = {key: value for key, value in (logs or {}).items() if isinstance(value, (int, float)) and key != "epoch"}
+        if "train_runtime" in logs:  # the summary at the end: numbers, not points
+            for key, value in logs.items():
+                self.run.number(key, value)
+        else:
+            self.run.log(state.global_step, logs)
+
+    def on_train_end(self, args, state, control, **kwargs):
+        if self.run is not None:
+            self.run.finish()
+```
 
 ### Rust
 
@@ -136,8 +220,9 @@ not taken: the answer still names the missing one.
 | `t` | Fields |
 |---|---|
 | `start` | `project`, `experiment`; and if you have them `variant`, `repeat`, `config`, `note`, `title`, `experiment_note`, `data`, `host`, `command`, `commit`, `dirty`, `env`, `started` (seconds since 1970), `silent_after`, `beats` |
-| `metric` | `key`; `unit`, `x_label`, `summary`, `read_at` |
-| `point` | `key` with `x` and `y`, or with `xs` and `ys` |
+| `metric` | `key`; `unit`, `x_label`, `summary`, `read_at`, `chart` |
+| `point` | `key` with `x` and `y`, or with `xs` and `ys`; and the seconds since the run started as `at`, or as `ats` |
+| `hist` | `key`, `lo`, `hi` and `bins`: how many values fell in each of up to 512 equal bins between `lo` and `hi`; `x` for its step, `at`, `mean` |
 | `number` | `key`, `value` |
 | `note` | `text` |
 | `beat` | Nothing. It says the run is alive. |
@@ -147,7 +232,7 @@ not taken: the answer still names the missing one.
 
 ## Run it
 
-One image, `ghcr.io/rkv0id/alsoran`, x86-64. It needs a Postgres database (16 and 18 are
+One image, `ghcr.io/rkv0id/alsoran`, for x86-64 and for ARM. It needs a Postgres database (16 and 18 are
 tested) and makes its own tables at start. If the database is not up yet, it waits. It serves
 on port 8080, answers `ok` at `/healthz`, and stops on the signal Docker and Kubernetes send.
 `compose.yaml` is the smallest working setup.
@@ -166,6 +251,7 @@ private network: a tailnet, a VPN, the LAN.
 | `ALSORAN_S3_REGION` | `garage` unless set. |
 | `ALSORAN_TELEGRAM_TOKEN`, `ALSORAN_TELEGRAM_CHAT` | The bot's token and the chat to write to. Unset: no messages. |
 | `ALSORAN_GRAFANA_URL` | An address pattern for a link on each run. Unset: no link. |
+| `ALSORAN_CURVE_DETAIL` | How much of a long curve is kept: this many stretches each time its length doubles. `1024` unless set; 64 to 65536. |
 
 ### CPU, memory and GPU over a run
 
@@ -189,8 +275,8 @@ that takes no machine name, or one that takes a pod, fits better there.
 |---|---|
 | `/` | The board: running now, silent or failed, experiments, storage, projects. |
 | `/p/brain` | A project: its experiments, its note, its files, a page. |
-| `/p/brain/lookahead-sweep` | An experiment: the variant table, one chart, the run marks, what differs, files, a page. |
-| `/r/<run id>` | A run: provenance, numbers, every curve, note, files, config. |
+| `/p/brain/lookahead-sweep` | An experiment: the variant table, one chart, the run marks, what differs, files, a page. Or, as a search, every trial against the settings that differ. |
+| `/r/<run id>` | A run: provenance, numbers, every curve and distribution, note, files, config. |
 | `/compare?runs=<id>,<id>` | Up to six ticked runs, side by side. |
 | `/storage` | What is stored, and the trash. |
 
@@ -201,23 +287,69 @@ the trash, which is emptied after 30 days.
 
 ### Charts
 
-Each chart can switch to a log axis, be smoothed, and be zoomed by dragging across it. On a
-run, the zoom and the hover line are shared by every chart along the same x-axis. The choices
-live in the address, so a link shows the same view.
+One line of choices sits over a screen's charts, and every choice lives in the address, so a
+link shows the same view.
 
-A curve of up to 5,000 points is kept whole. A longer one is kept as stretches, each with its
-mean, its lowest and its highest value, and drawn as a line inside a band: a spike never
-disappears, however long the run.
+- **The x-axis** is the metric's own (steps, examples), the time since the run started, or the
+  time of day. It can be a log axis; so can each chart's y-axis. What is at or below zero sits
+  on a strip at the edge of a log axis instead of leaving the plot.
+- **Smoothing** is off, Gaussian, a running average, EMA or time-weighted EMA, with a slider
+  for how much. EMA is TensorBoard's, so the numbers agree. Gaussian and the running average
+  look both ways; the two EMAs only look back, so what they drew of a live run never moves.
+  The line as sent stays faint underneath.
+- **Zoom** by dragging across a chart; a double-click zooms out. The zoom and the hover line
+  are shared by every chart along the same x-axis.
+- **Curves together.** Curves that name the same chart are drawn in one. Its y-axis is read
+  for one curve at a time, and for any other in the same unit; the rest are drawn faint, each
+  fitted to the plot's height, for their shape and timing. A click on a name in the legend
+  makes its axis the one shown. The chart of a curve can also be named in the experiment's
+  editor, and a name set there stays.
+- **Live.** A screen with a run still going brings itself up to date every five seconds, in
+  place. "latest" keeps the newest fifth of a run in view as it grows.
+
+A curve is kept whole up to about 2,000 points. Past that it is kept as stretches, about 1,000
+each time its length doubles, each with its mean, its lowest and its highest value. So the
+start of a long run stays as fine as it was, a log x-axis is sharp everywhere, and a spike
+never disappears: it is drawn as a band around the line.
+
+### A search
+
+![An experiment as a search: a plot per setting, a pair of settings, the order of trials, a line per trial, the trials](assets/search.png)
+
+An experiment whose runs differ in their settings can be read as a search, for one result at
+a time (a number, or a curve's last, lowest or highest value):
+
+- a plot per setting, with the rank correlation between the setting and the result;
+- two settings against each other, coloured by the result;
+- the result in the order the trials ran, with the best so far;
+- a line per trial across every setting, where a drag along an axis keeps a range;
+- the trials as a list, the best first.
+
+A trial lights up in every plot at once, and a click opens its run. The correlation describes;
+nothing here fits a model or names what matters.
+
+### Distributions
+
+![A run's distributions over its steps, as bands](assets/distributions.png)
+
+What a run logs with `histogram` is drawn over its steps three ways: as the median inside
+bands for the middle half, the middle 90% and everything; as heat; or as the bars of one step,
+which follow the pointer over the steps and stay on a click. Values and counts can go on a log
+scale. Where runs are compared, one distribution is laid over itself, run by run.
 
 ### As JSON, and written over the API
 
 Every screen also answers as JSON at its address plus `.json`, and an experiment as markdown at
-`.md`. In a run's JSON a thinned curve says how many points a stretch stands for (`every`) and
-carries `lo` and `hi` beside `xs` and `ys`. What the browser can write, the API can:
+`.md`. A run's JSON with `?points=1` carries every curve as `xs` and `ys`, with `ts` when its
+points came with their times; a curve kept as stretches adds `lo`, `hi` and `counts`, how
+many points each stretch stands for. Distributions are under `dists`. An experiment's JSON
+gives each run's settings that differ, which is all a search needs. What the browser can
+write, the API can:
 
 ```sh
 curl -X PATCH http://127.0.0.1:8080/api/p/brain/lookahead-sweep -H 'Content-Type: application/json' \
-  -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead"}'
+  -d '{"conclusion": "Lookahead 4 makes 21% fewer mistakes than none.", "baseline": "no lookahead",
+       "charts": {"loss": "losses", "held-out loss": "losses"}}'
 ```
 
 ### As an app
@@ -264,7 +396,7 @@ start line. A run that turned beats off is given a day.
 
 Measured on an Intel N97 node of my cluster, with Postgres on network storage: 17,700 lines a
 second taken in, a run read back as JSON in 4 ms (13 ms with every point), memory under 10 MB.
-The binary is 5 MB.
+The binary is 6 MB.
 `bench/load.py` measures yours.
 
 ## Work on it

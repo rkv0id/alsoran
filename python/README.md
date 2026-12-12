@@ -8,6 +8,7 @@ run = alsoran.start(project="brain", experiment="lookahead-sweep",
 for step, batch in enumerate(stream):
     run.log(step, loss=learn(batch))
 run.number("mistakes_after_1000", mistakes)
+run.histogram("weights", model.weights, step)
 run.finish()
 ```
 

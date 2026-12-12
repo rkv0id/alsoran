@@ -14,14 +14,15 @@ BATCH=$(cat <<LINES
 {"run":"$RUN","n":2,"t":"point","key":"loss","x":100,"y":0.92}
 {"run":"$RUN","n":3,"t":"point","key":"loss","xs":[200,300,400],"ys":[0.61,0.44,0.47]}
 {"run":"$RUN","n":4,"t":"number","key":"mistakes","value":207}
-{"run":"$RUN","n":5,"t":"end","status":"finished"}
+{"run":"$RUN","n":5,"t":"hist","key":"weights","x":400,"lo":-1,"hi":1,"bins":[1,4,9,4,1]}
+{"run":"$RUN","n":6,"t":"end","status":"finished"}
 LINES
 )
 printf '%s\n' "$BATCH" | post
 echo "3. the same lines again: same answer, nothing doubled"
 printf '%s\n' "$BATCH" | post
-echo "4. a gap (line 7 without 6): the answer still expects 6"
-printf '%s\n' "{\"run\":\"$RUN\",\"n\":7,\"t\":\"beat\"}" | post
+echo "4. a gap (line 8 without 7): the answer still expects 7"
+printf '%s\n' "{\"run\":\"$RUN\",\"n\":8,\"t\":\"beat\"}" | post
 echo "5. it comes back"
 curl -sS --fail-with-body "$URL/r/$RUN.json?points=1"
 echo
