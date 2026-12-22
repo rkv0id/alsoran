@@ -960,6 +960,174 @@ pub fn strip(
     html! { @if hint { div.strip { (view) } } @else { (view) } }
 }
 
+/// Minimum x separation (in 0..1000 viewBox units) to emit a curve segment.
+const X_EPS: f64 = 1e-9;
+
+/// Maximum control-point deviation from the straight chord (in 0..1000 viewBox units)
+/// that is still emitted as a straight segment: half of the `0.1` formatting quantum.
+const STRAIGHT_EPS: f64 = 0.05;
+
+/// Plain polyline `d` attribute (`M x0 y0 x1 y1 ...`) in 0..1000 viewBox space.
+fn straight_path(pts: &[(f64, f64)]) -> String {
+    let mut out = String::with_capacity(pts.len() * 12 + 1);
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        let x = x + 0.0;
+        let y = y + 0.0;
+        let _ = write!(out, "{}{x:.1} {y:.1}", if i == 0 { "M" } else { " " });
+    }
+    out
+}
+
+/// One-sided PCHIP endpoint tangent (Fritsch & Butland 1984), clamped so endpoints
+/// never overshoot or hook sharply into an adjacent spike.
+fn edge_slope(h0: f64, h1: f64, d0: f64, d1: f64) -> f64 {
+    if d0 == 0.0 {
+        return 0.0;
+    }
+    let m = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+    if m * d0 <= 0.0 {
+        0.0
+    } else if d0 * d1 <= 0.0 && m.abs() > 2.0 * d0.abs() {
+        2.0 * d0
+    } else if m.abs() > 3.0 * d0.abs() {
+        3.0 * d0
+    } else {
+        m
+    }
+}
+
+/// Monotone cubic Hermite (Fritsch-Carlson / PCHIP) SVG path in 0..1000 viewBox space.
+/// Returns `(d, curved)` where `curved` is true iff at least one cubic Bezier `C` segment
+/// was emitted. Straight or sub-quantum segments stay straight (`L` / implicit `L`), so
+/// genuinely straight lines emit zero `C` commands and dense linear stretches stay compact.
+fn smooth_path(pts: &[(f64, f64)]) -> (String, bool) {
+    let n = pts.len();
+    if n <= 2 {
+        return (straight_path(pts), false);
+    }
+
+    let mut h = vec![0.0; n - 1];
+    let mut d = vec![0.0; n - 1];
+    for i in 0..n - 1 {
+        let dx = pts[i + 1].0 - pts[i].0;
+        let dy = pts[i + 1].1 - pts[i].1;
+        if dx.is_finite() && dy.is_finite() && dx > X_EPS {
+            h[i] = dx;
+            d[i] = dy / dx;
+        }
+    }
+
+    // Interior tangents use Brodlie's non-uniform weighted harmonic mean so unevenly spaced
+    // points (including log-x and time axes) stay monotone and preserve straight lines.
+    let mut m = vec![0.0; n];
+    for i in 0..n {
+        let left = i > 0 && h[i - 1] > X_EPS;
+        let right = i + 1 < n && h[i] > X_EPS;
+        m[i] = match (left, right) {
+            (true, true) => {
+                if d[i - 1] * d[i] <= 0.0 {
+                    0.0
+                } else {
+                    let w1 = 2.0 * h[i] + h[i - 1];
+                    let w2 = h[i] + 2.0 * h[i - 1];
+                    (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+                }
+            }
+            (false, true) => {
+                if i + 2 < n && h[i + 1] > X_EPS {
+                    edge_slope(h[i], h[i + 1], d[i], d[i + 1])
+                } else {
+                    d[i]
+                }
+            }
+            (true, false) => {
+                if i >= 2 && h[i - 2] > X_EPS {
+                    edge_slope(h[i - 1], h[i - 2], d[i - 1], d[i - 2])
+                } else {
+                    d[i - 1]
+                }
+            }
+            (false, false) => 0.0,
+        };
+    }
+
+    // Fritsch-Carlson monotonicity clamp: alpha^2 + beta^2 <= 9 guarantees every segment's
+    // control points and curve stay strictly inside [min(y_i, y_{i+1}), max(y_i, y_{i+1})].
+    for i in 0..n - 1 {
+        if h[i] <= X_EPS {
+            continue;
+        }
+        if d[i] == 0.0 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+            continue;
+        }
+        let alpha = (m[i] / d[i]).max(0.0);
+        let beta = (m[i + 1] / d[i]).max(0.0);
+        let r2 = alpha * alpha + beta * beta;
+        if r2 > 9.0 {
+            let tau = 3.0 / r2.sqrt();
+            m[i] = tau * alpha * d[i];
+            m[i + 1] = tau * beta * d[i];
+        } else {
+            m[i] = alpha * d[i];
+            m[i + 1] = beta * d[i];
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Cmd {
+        Move,
+        Line,
+        Curve,
+    }
+
+    let mut out = String::with_capacity(n * 24);
+    let _ = write!(out, "M{:.1} {:.1}", pts[0].0 + 0.0, pts[0].1 + 0.0);
+    let mut cmd = Cmd::Move;
+    let mut curved = false;
+
+    for i in 0..n - 1 {
+        let (x0, y0) = pts[i];
+        let (x1, y1) = pts[i + 1];
+        let dx = h[i];
+        if dx > X_EPS {
+            let (lo, hi) = (y0.min(y1), y0.max(y1));
+            let c1x = x0 + dx / 3.0;
+            let c1y = (y0 + m[i] * dx / 3.0).clamp(lo, hi);
+            let c2x = x1 - dx / 3.0;
+            let c2y = (y1 - m[i + 1] * dx / 3.0).clamp(lo, hi);
+            let chord1 = y0 + (y1 - y0) / 3.0;
+            let chord2 = y1 - (y1 - y0) / 3.0;
+            let bend = (c1y - chord1).abs().max((c2y - chord2).abs());
+            if bend > STRAIGHT_EPS {
+                let prefix = if cmd == Cmd::Curve { " " } else { "C" };
+                let _ = write!(
+                    out,
+                    "{prefix}{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
+                    c1x + 0.0,
+                    c1y + 0.0,
+                    c2x + 0.0,
+                    c2y + 0.0,
+                    x1 + 0.0,
+                    y1 + 0.0
+                );
+                cmd = Cmd::Curve;
+                curved = true;
+                continue;
+            }
+        }
+        if cmd == Cmd::Curve {
+            let _ = write!(out, "L{:.1} {:.1}", x1 + 0.0, y1 + 0.0);
+            cmd = Cmd::Line;
+        } else {
+            let _ = write!(out, " {:.1} {:.1}", x1 + 0.0, y1 + 0.0);
+        }
+    }
+
+    (out, curved)
+}
+
 /// Draws lines over a shared x and y. Without the hover script the plot reads the same.
 pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Look) -> Markup {
     let (named, log) = (look.named, look.log);
@@ -1072,12 +1240,12 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
         }
     };
     // A line read against its own axis fills the plot's height, a little inside the edges.
-    let at = |line: &Line, x: f64, y: f64| {
+    let xy = |line: &Line, x: f64, y: f64| {
         let down = match line.own {
             Some((low, high)) => 4.0 + (high - y) / (high - low) * 92.0,
             None => py(y),
         };
-        format!("{:.1} {:.1}", px(x) * 10.0, down * 10.0)
+        (px(x) * 10.0, down * 10.0)
     };
 
     let mut svg = String::new();
@@ -1206,12 +1374,12 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
             None => ("", String::new()),
         };
         for thin in line.thin.iter().filter(|t| !t.is_empty()) {
-            let d: Vec<String> = thin.iter().map(|p| at(line, p.0, p.1)).collect();
+            let pts: Vec<(f64, f64)> = thin.iter().map(|p| xy(line, p.0, p.1)).collect();
+            let (d, _) = smooth_path(&pts);
             let _ = write!(
                 svg,
-                r#"<path class="ln thin {}{dash}" d="M{}"/>"#,
-                line.class,
-                d.join(" ")
+                r#"<path class="ln thin {}{dash}" d="{d}"/>"#,
+                line.class
             );
         }
         let name = line
@@ -1220,22 +1388,42 @@ pub fn lines(label: &str, lines: &[Line], x: (f64, f64), y: (f64, f64), look: Lo
             .replace('"', "&quot;")
             .replace('<', "&lt;");
         if !line.raw.is_empty() {
-            let d: Vec<String> = line.raw.iter().map(|p| at(line, p.0, p.1)).collect();
-            let _ = write!(
-                svg,
-                r#"<path class="ln raw {}{guest}" data-of="{name}" d="M{}"/>"#,
-                line.class,
-                d.join(" ")
-            );
+            let pts: Vec<(f64, f64)> = line.raw.iter().map(|p| xy(line, p.0, p.1)).collect();
+            let (d, curved) = smooth_path(&pts);
+            if curved {
+                // Keep a hidden polyline on data-of for hover.js while rendering the smooth curve.
+                let plain = straight_path(&pts);
+                let _ = write!(
+                    svg,
+                    r#"<path class="ln raw {}{guest}" data-of="{name}" d="{plain}" display="none"/><path class="ln raw {}{guest}" d="{d}"/>"#,
+                    line.class, line.class
+                );
+            } else {
+                let _ = write!(
+                    svg,
+                    r#"<path class="ln raw {}{guest}" data-of="{name}" d="{d}"/>"#,
+                    line.class
+                );
+            }
         }
         if !line.points.is_empty() && !line.bare {
-            let d: Vec<String> = line.points.iter().map(|p| at(line, p.0, p.1)).collect();
-            let _ = write!(
-                svg,
-                r#"<path class="ln {}{dash}{guest}" data-n="{name}"{own} d="M{}"/>"#,
-                line.class,
-                d.join(" ")
-            );
+            let pts: Vec<(f64, f64)> = line.points.iter().map(|p| xy(line, p.0, p.1)).collect();
+            let (d, curved) = smooth_path(&pts);
+            if curved {
+                // Keep a hidden polyline on data-n for hover.js while rendering the smooth curve.
+                let plain = straight_path(&pts);
+                let _ = write!(
+                    svg,
+                    r#"<path class="ln {}{dash}{guest}" data-n="{name}"{own} d="{plain}" display="none"/><path class="ln {}{dash}{guest}" d="{d}"/>"#,
+                    line.class, line.class
+                );
+            } else {
+                let _ = write!(
+                    svg,
+                    r#"<path class="ln {}{dash}{guest}" data-n="{name}"{own} d="{d}"/>"#,
+                    line.class
+                );
+            }
         }
     }
 
@@ -1960,6 +2148,229 @@ mod tests {
         assert!(
             drawn.contains(r#"class="lab dn" style="right:0.00%;"#),
             "{drawn}"
+        );
+    }
+
+    #[test]
+    fn sparse_curves_emit_monotone_beziers_while_straight_lines_stay_straight() {
+        // Sparse curved loss curve: emits cubic Bezier curvature on the visible path and keeps
+        // a hidden straight polyline on data-n for hover.js.
+        let curved = lines(
+            "loss",
+            &[line(&[(0.0, 2.0), (1.0, 0.8), (2.0, 0.3), (3.0, 0.1)])],
+            (0.0, 3.0),
+            (0.0, 2.0),
+            LINEAR,
+        )
+        .into_string();
+        assert!(
+            curved.contains(r#"class="ln c0" d="M0.0 0.0C"#),
+            "expected curved visible path: {curved}"
+        );
+        assert!(
+            curved.contains(r#"class="ln c0" data-n="a" d="M0.0 0.0 333.3 600.0 666.7 850.0 1000.0 950.0" display="none""#),
+            "expected hidden straight polyline for hover.js: {curved}"
+        );
+        assert_eq!(curved.matches(r#"data-n="a""#).count(), 1);
+
+        // Genuinely straight lines stay straight: no C command, single path, no hidden copy.
+        let straight_cases: &[&[(f64, f64)]] = &[
+            &[(0.0, 5.0), (1.0, 5.0), (2.0, 5.0), (3.0, 5.0)],
+            &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)],
+            &[(0.0, 10.0), (1.0, 9.0), (4.0, 6.0), (10.0, 0.0)],
+            &[(0.0, 1.0), (1.0, 3.0)],
+        ];
+        for pts in straight_cases {
+            let (xs, ys) = span(&[line(pts)], false);
+            let drawn = lines("straight", &[line(pts)], xs, ys, LINEAR).into_string();
+            assert!(!drawn.contains('C'), "unexpected curve in {pts:?}: {drawn}");
+            assert!(
+                !drawn.contains(r#"display="none""#),
+                "unexpected hidden path for straight line {pts:?}: {drawn}"
+            );
+        }
+    }
+
+    #[test]
+    fn curvature_is_computed_in_pixel_space_and_never_overshoots_spikes() {
+        // Exponential decay: curved in linear space, strictly straight in log-y pixel space.
+        let exp_line = [line(&[(0.0, 100.0), (1.0, 10.0), (2.0, 1.0)])];
+        let linear = lines("loss", &exp_line, (0.0, 2.0), (1.0, 100.0), LINEAR).into_string();
+        assert!(linear.contains(r#"class="ln c0" d="M0.0 0.0C"#), "{linear}");
+        let log_y = lines("loss", &exp_line, (0.0, 2.0), (1.0, 100.0), LOG).into_string();
+        assert!(!log_y.contains('C'), "log-y straight line curved: {log_y}");
+
+        // Spiky loss curve with flat runs and extreme jumps: every Bezier control point must
+        // lie strictly inside its segment's bounding box (zero overshoot / wobble).
+        let spiky = [
+            (0.0, 800.0),
+            (100.0, 800.0),
+            (200.0, 100.0),
+            (300.0, 800.0),
+            (400.0, 800.0),
+            (500.0, 0.0),
+            (600.0, 1000.0),
+            (1000.0, 1000.0),
+        ];
+        let (d, curved) = smooth_path(&spiky);
+        assert!(curved, "{d}");
+        assert!(!d.contains("NaN") && !d.contains("inf"), "{d}");
+
+        // Parse M/L/C commands and assert every segment's control points stay inside
+        // [x0, x1] x [min(y0, y1), max(y0, y1)] and never leave [0, 1000].
+        let mut cursor = d.as_str();
+        let mut mode = b' ';
+        let mut nums: Vec<f64> = Vec::new();
+        let mut cur = spiky[0];
+        let mut idx = 0usize;
+        let flush = |mode: u8, nums: &mut Vec<f64>, cur: &mut (f64, f64), idx: &mut usize| {
+            match mode {
+                b'M' => {
+                    assert!(nums.len() >= 2 && nums.len().is_multiple_of(2));
+                    *cur = (nums[0], nums[1]);
+                    for pair in nums[2..].as_chunks::<2>().0 {
+                        *idx += 1;
+                        assert_eq!((pair[0], pair[1]), spiky[*idx]);
+                        *cur = (pair[0], pair[1]);
+                    }
+                }
+                b'L' => {
+                    assert!(nums.len() >= 2 && nums.len().is_multiple_of(2));
+                    for pair in nums.as_chunks::<2>().0 {
+                        *idx += 1;
+                        assert_eq!((pair[0], pair[1]), spiky[*idx]);
+                        *cur = (pair[0], pair[1]);
+                    }
+                }
+                b'C' => {
+                    assert!(nums.len() >= 6 && nums.len().is_multiple_of(6));
+                    for seg in nums.as_chunks::<6>().0 {
+                        *idx += 1;
+                        let next = spiky[*idx];
+                        assert_eq!((seg[4], seg[5]), next);
+                        let (x_lo, x_hi) = (cur.0.min(next.0), cur.0.max(next.0));
+                        let (y_lo, y_hi) = (cur.1.min(next.1), cur.1.max(next.1));
+                        for (cx, cy) in [(seg[0], seg[1]), (seg[2], seg[3])] {
+                            assert!(
+                                cx >= x_lo - 0.1 && cx <= x_hi + 0.1,
+                                "x overshoot {cx} outside [{x_lo}, {x_hi}] in {d}"
+                            );
+                            assert!(
+                                cy >= y_lo - 0.1 && cy <= y_hi + 0.1,
+                                "y overshoot {cy} outside [{y_lo}, {y_hi}] in {d}"
+                            );
+                            assert!((0.0..=1000.0).contains(&cy), "out of plot: {cy}");
+                        }
+                        *cur = next;
+                    }
+                }
+                _ => {}
+            }
+            nums.clear();
+        };
+        while !cursor.is_empty() {
+            let b = cursor.as_bytes()[0];
+            if matches!(b, b'M' | b'L' | b'C') {
+                flush(mode, &mut nums, &mut cur, &mut idx);
+                mode = b;
+                cursor = &cursor[1..];
+            } else if b == b' ' {
+                cursor = &cursor[1..];
+            } else {
+                let end = cursor.find([' ', 'M', 'L', 'C']).unwrap_or(cursor.len());
+                nums.push(cursor[..end].parse::<f64>().unwrap());
+                cursor = &cursor[end..];
+            }
+        }
+        flush(mode, &mut nums, &mut cur, &mut idx);
+        assert_eq!(idx, spiky.len() - 1);
+        // Flat stretches stay straight (no curve between (0,800) and (100,800)).
+        assert!(d.starts_with("M0.0 800.0 100.0 800.0C"), "{d}");
+
+        // On a log y-axis with a <= 0 strip (positive ceiling at 920), a strictly positive
+        // curved series never bows into the strip below 920.
+        let positive = line(&[(0.0, 10.0), (1.0, 1.0), (2.0, 10.0)]);
+        let mut with_zero = line(&[(0.0, 10.0), (1.0, 0.0), (2.0, 10.0)]);
+        with_zero.name = "b".into();
+        with_zero.class = "c1";
+        let drawn = lines("k", &[positive, with_zero], (0.0, 2.0), (0.0, 10.0), LOG).into_string();
+        let needle = r#"<path class="ln c0" d=""#;
+        let start = drawn.find(needle).expect("visible positive curve") + needle.len();
+        let path_d = &drawn[start..start + drawn[start..].find('"').unwrap()];
+        assert!(path_d.contains('C'), "{path_d}");
+        let ys: Vec<f64> = path_d
+            .replace(['M', 'L', 'C'], " ")
+            .split_whitespace()
+            .map(|s| s.parse::<f64>().unwrap())
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert!(ys.iter().all(|&y| (0.0..=920.0).contains(&y)), "{path_d}");
+    }
+
+    #[test]
+    fn smooth_paths_handle_thin_raw_duplicate_x_and_stay_compact() {
+        // Thin and raw lines curve when non-collinear and stay clean on duplicate x.
+        let mut l = line(&[(0.0, 2.0), (1.0, 0.5), (2.0, 1.5)]);
+        l.thin.push(vec![(0.0, 1.8), (1.0, 0.6), (2.0, 1.4)]);
+        l.raw = vec![(0.0, 2.0), (1.0, 0.2), (2.0, 1.6)];
+        let drawn = lines("k", &[l], (0.0, 2.0), (0.0, 2.0), LINEAR).into_string();
+        assert!(drawn.contains(r#"class="ln thin c0" d="M"#) && drawn.contains('C'));
+        assert!(drawn.contains(r#"class="ln raw c0" data-of="a""#));
+        assert!(drawn.contains(r#"class="ln raw c0" d="M"#));
+
+        // Multiple x <= 0 points collapse onto x = 0 on a log-x strip without NaN.
+        let dup_x = lines(
+            "k",
+            &[line(&[
+                (-1.0, 3.0),
+                (0.0, 2.0),
+                (1.0, 1.0),
+                (10.0, 2.0),
+                (100.0, 1.0),
+            ])],
+            (-1.0, 100.0),
+            (1.0, 3.0),
+            Look {
+                logx: true,
+                ..LINEAR
+            },
+        )
+        .into_string();
+        assert!(!dup_x.contains("NaN") && dup_x.contains('C'), "{dup_x}");
+
+        // Cheap: dense smooth curves stay compact because sub-quantum segments stay straight,
+        // and even a worst-case 600-point zigzag stays well under 3.5x the polyline size.
+        let dense_smooth: Vec<(f64, f64)> = (0..DRAWN)
+            .map(|i| {
+                let t = i as f64 / (DRAWN - 1) as f64;
+                (t * 1000.0, t * t * 1000.0)
+            })
+            .collect();
+        let (d_smooth, _) = smooth_path(&dense_smooth);
+        let straight_len = straight_path(&dense_smooth).len();
+        assert!(
+            d_smooth.len() <= straight_len + 64,
+            "dense smooth path grew unexpectedly: {} vs {}",
+            d_smooth.len(),
+            straight_len
+        );
+
+        let dense_spiky: Vec<(f64, f64)> = (0..DRAWN)
+            .map(|i| {
+                let x = i as f64 / (DRAWN - 1) as f64 * 1000.0;
+                let y = if i % 2 == 0 { 100.0 } else { 900.0 };
+                (x, y)
+            })
+            .collect();
+        let (d_spiky, curved) = smooth_path(&dense_spiky);
+        assert!(curved);
+        let spiky_straight_len = straight_path(&dense_spiky).len();
+        assert!(
+            d_spiky.len() < spiky_straight_len * 7 / 2,
+            "dense spiky path grew too much: {} vs {}",
+            d_spiky.len(),
+            spiky_straight_len
         );
     }
 }

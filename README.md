@@ -358,6 +358,13 @@ Served over HTTPS, alsoran can be installed: "Add to Dock" in Safari on a Mac, "
 Screen" on a phone, "Install" in Chrome. It opens in its own window with its own icon. It
 keeps nothing on the device and still needs the private network.
 
+### How it looks
+
+The "look" menu in the top bar picks the colours and the typeface. Three skins: the one you
+have now, a light one on white with dark ink, and a dark one on charcoal. Four typefaces:
+the Barlow alsoran uses, plus Inter, Roboto and IBM Plex Sans. It is a link, not a setting
+in a browser: a small cookie remembers the choice, so every screen keeps it.
+
 ## Files
 
 Runs, experiments and projects hold files, kept in an S3 store. Without one, everything else

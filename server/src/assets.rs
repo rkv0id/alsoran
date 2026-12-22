@@ -39,6 +39,24 @@ pub async fn asset(Path(name): Path<String>) -> Response {
             "font/woff2",
             include_bytes!("../assets/barlow-condensed-700.woff2"),
         ),
+        "inter-400.woff2" => ("font/woff2", include_bytes!("../assets/inter-400.woff2")),
+        "inter-500.woff2" => ("font/woff2", include_bytes!("../assets/inter-500.woff2")),
+        "inter-700.woff2" => ("font/woff2", include_bytes!("../assets/inter-700.woff2")),
+        "roboto-400.woff2" => ("font/woff2", include_bytes!("../assets/roboto-400.woff2")),
+        "roboto-500.woff2" => ("font/woff2", include_bytes!("../assets/roboto-500.woff2")),
+        "roboto-700.woff2" => ("font/woff2", include_bytes!("../assets/roboto-700.woff2")),
+        "ibm-plex-sans-400.woff2" => (
+            "font/woff2",
+            include_bytes!("../assets/ibm-plex-sans-400.woff2"),
+        ),
+        "ibm-plex-sans-500.woff2" => (
+            "font/woff2",
+            include_bytes!("../assets/ibm-plex-sans-500.woff2"),
+        ),
+        "ibm-plex-sans-700.woff2" => (
+            "font/woff2",
+            include_bytes!("../assets/ibm-plex-sans-700.woff2"),
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let headers = [
