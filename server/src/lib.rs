@@ -35,6 +35,7 @@ pub mod page;
 pub mod pass;
 pub mod read;
 pub mod search;
+pub mod skin;
 pub mod stats;
 pub mod trash;
 pub mod view;
@@ -121,9 +122,10 @@ pub fn app(app: Arc<App>) -> Router {
             get(file_unfile_ask).post(file_unfile),
         )
         .route("/a/{file}", get(assets::asset))
+        .route("/skin", get(set_skin))
         .route("/favicon.svg", get(assets::favicon))
         .route("/manifest.webmanifest", get(assets::manifest))
-        .fallback(|| async { missing() })
+        .fallback(|look: skin::Look| async move { missing_in(&look) })
         .layer(middleware::from_fn(own_origin))
         .layer(DefaultBodyLimit::max(limits::BATCH_BYTES))
         .layer(middleware::from_fn(mend))
@@ -134,6 +136,9 @@ pub fn app(app: Arc<App>) -> Router {
 /// here, around each request, instead of ending the process.
 pub async fn mend(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
+    let (skin, font) = skin::read(request.headers());
+    let board = skin::read_board(request.headers());
+    let here = skin::safe_back(request.uri().path_and_query().map(|pq| pq.as_str())).to_string();
     match Caught(Box::pin(next.run(request))).await {
         Ok(response) => response,
         Err(_) => {
@@ -146,7 +151,11 @@ pub async fn mend(request: Request, next: Next) -> Response {
                 )
                     .into_response()
             } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, view::broken_page(words)).into_response()
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    view::broken_page_in(words, skin, font, board, &here),
+                )
+                    .into_response()
             }
         }
     }
@@ -358,11 +367,15 @@ async fn api_empty(State(app): Shared) -> Response {
     )
 }
 
-async fn storage_screen(State(app): Shared) -> Response {
+async fn set_skin(Query(choice): Query<skin::Choice>) -> Response {
+    skin::respond(&choice)
+}
+
+async fn storage_screen(State(app): Shared, look: skin::Look) -> Response {
     let found = async {
         let stored = trash::storage(&app.db).await?;
         let path = vec![("storage".to_string(), String::new())];
-        let frame = frame(&app, "Storage", path, false, false).await?;
+        let frame = frame(&app, &look, "Storage", path, false, false).await?;
         Ok(view::page(&frame, trash::view(&stored)).into_response())
     };
     shown(found.await)
@@ -377,11 +390,15 @@ async fn storage_json(State(app): Shared) -> Response {
 }
 
 /// The trash button of an editor. It leads back to where the thing was listed.
-async fn edit_trash(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+async fn edit_trash(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+    look: skin::Look,
+) -> Response {
     let work = async {
         let parts: Vec<&str> = rest.split('/').collect();
         let Some(item) = trash::Item::from(&kind, &parts) else {
-            return Ok(missing());
+            return Ok(missing_in(&look));
         };
         let back = match &item {
             trash::Item::Project(_) => "/".to_string(),
@@ -392,28 +409,33 @@ async fn edit_trash(State(app): Shared, Path((kind, rest)): Path<(String, String
                     run["project"].as_str().unwrap_or_default(),
                     run["experiment"].as_str().unwrap_or_default()
                 ),
-                None => return Ok(missing()),
+                None => return Ok(missing_in(&look)),
             },
         };
         Ok(match trash::trash(&app.db, &item).await? {
-            Outcome::Missing => missing(),
+            Outcome::Missing => missing_in(&look),
             _ => Redirect::to(&back).into_response(),
         })
     };
     shown(work.await)
 }
 
-async fn edit_restore(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+async fn edit_restore(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+    mut look: skin::Look,
+) -> Response {
+    look.here = "/storage".into();
     let work = async {
         let parts: Vec<&str> = rest.split('/').collect();
         let Some(item) = trash::Item::from(&kind, &parts) else {
-            return Ok(missing());
+            return Ok(missing_in(&look));
         };
         Ok(match trash::restore(&app.db, &item).await? {
             Outcome::Done => Redirect::to("/storage").into_response(),
-            Outcome::Missing => missing(),
+            Outcome::Missing => missing_in(&look),
             Outcome::Refused(words) => {
-                let frame = frame(&app, "Not restored", Vec::new(), false, false).await?;
+                let frame = frame(&app, &look, "Not restored", Vec::new(), false, false).await?;
                 let body = view::page(&frame, view::notice(&words, "/storage"));
                 (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
             }
@@ -434,6 +456,7 @@ async fn edit_empty(State(app): Shared) -> Response {
 
 async fn frame(
     app: &App,
+    look: &skin::Look,
     title: &str,
     path: Vec<(String, String)>,
     refresh: bool,
@@ -445,15 +468,27 @@ async fn frame(
         live: model::live(&app.db).await?,
         refresh,
         hover,
+        skin: look.skin,
+        font: look.font,
+        board: look.board,
+        here: look.here.clone(),
     })
 }
 
-async fn board(State(app): Shared) -> Response {
+async fn board(State(app): Shared, look: skin::Look) -> Response {
     let found = async {
         let mut board = board::board(&app.db).await?;
         board.stored_bytes = trash::total(&app.db).await?;
-        let frame = frame(&app, "Board", Vec::new(), !board.live.is_empty(), false).await?;
-        Ok(view::page(&frame, view::board(&board)).into_response())
+        let frame = frame(
+            &app,
+            &look,
+            "Board",
+            Vec::new(),
+            !board.live.is_empty(),
+            false,
+        )
+        .await?;
+        Ok(view::page(&frame, view::board_in(&board, look.board)).into_response())
     };
     shown(found.await)
 }
@@ -466,13 +501,13 @@ async fn board_json(State(app): Shared) -> Response {
     )
 }
 
-async fn project(State(app): Shared, Path(file): Path<String>) -> Response {
+async fn project(State(app): Shared, Path(file): Path<String>, look: skin::Look) -> Response {
     let (name, json) = file
         .strip_suffix(".json")
         .map_or((file.as_str(), false), |n| (n, true));
     let found = async {
         let Some(found) = board::project(&app.db, name).await? else {
-            return Ok(missing());
+            return Ok(missing_in(&look));
         };
         let held = files_of(&app, "p", &[name]).await?;
         if json {
@@ -488,6 +523,7 @@ async fn project(State(app): Shared, Path(file): Path<String>) -> Response {
         let running = found.experiments.iter().any(|e| e.running > 0);
         let frame = frame(
             &app,
+            &look,
             name,
             vec![(name.to_string(), format!("/p/{name}"))],
             running,
@@ -503,6 +539,7 @@ async fn experiment(
     State(app): Shared,
     Path((project, file)): Path<(String, String)>,
     Query(ask): Query<Ask>,
+    look: skin::Look,
 ) -> Response {
     let (name, kind) = match (file.strip_suffix(".json"), file.strip_suffix(".md")) {
         (Some(name), _) => (name, "json"),
@@ -511,7 +548,7 @@ async fn experiment(
     };
     let found = async {
         let Some(found) = model::experiment(&app.db, &app.zone, &project, name, &ask).await? else {
-            return Ok(missing());
+            return Ok(missing_in(&look));
         };
         let held = files_of(&app, "e", &[&project, name]).await?;
         match kind {
@@ -537,6 +574,7 @@ async fn experiment(
         ];
         let frame = frame(
             &app,
+            &look,
             &title,
             path,
             found.counts.running > 0,
@@ -578,6 +616,7 @@ async fn run(
     State(app): Shared,
     Path(file): Path<String>,
     Query(pairs): Query<Vec<(String, String)>>,
+    prefs: skin::Look,
 ) -> Response {
     let (id, json) = file
         .strip_suffix(".json")
@@ -591,7 +630,7 @@ async fn run(
     let with_points = !json || asked("points") == Some("1");
     let found = async {
         let Some(mut found) = read::run_json(&app.db, id).await? else {
-            return Ok(missing());
+            return Ok(missing_in(&prefs));
         };
         let held = files_of(&app, "r", &[id]).await?;
         found["files"] = json!(held);
@@ -608,10 +647,18 @@ async fn run(
             return Ok(Json(found).into_response());
         }
         let Some(around) = model::around(&app.db, &app.zone, id).await? else {
-            return Ok(missing());
+            return Ok(missing_in(&prefs));
         };
         let (label, path) = run_path(&found, id);
-        let frame = frame(&app, &label, path, found["status"] == "running", true).await?;
+        let frame = frame(
+            &app,
+            &prefs,
+            &label,
+            path,
+            found["status"] == "running",
+            true,
+        )
+        .await?;
         let files = view::Files {
             address: format!("r/{id}"),
             files: &held,
@@ -626,16 +673,22 @@ async fn run(
 async fn compare_screen(
     State(app): Shared,
     Query(pairs): Query<Vec<(String, String)>>,
+    prefs: skin::Look,
 ) -> Response {
-    shown(compared(&app, &pairs, false).await)
+    shown(compared(&app, &pairs, Some(&prefs)).await)
 }
 
 async fn compare_json(State(app): Shared, Query(pairs): Query<Vec<(String, String)>>) -> Response {
-    shown(compared(&app, &pairs, true).await)
+    shown(compared(&app, &pairs, None).await)
 }
 
 /// Up to six runs side by side, from any experiments.
-async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<Response, Error> {
+async fn compared(
+    app: &App,
+    pairs: &[(String, String)],
+    prefs: Option<&skin::Look>,
+) -> Result<Response, Error> {
+    let json = prefs.is_none();
     let ids = compare::ids(pairs);
     let curve = pairs
         .iter()
@@ -655,7 +708,7 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
             )
                 .into_response());
         }
-        let frame = frame(app, "Compare", path, false, false).await?;
+        let frame = frame(app, prefs.unwrap(), "Compare", path, false, false).await?;
         let body = view::page(&frame, compare::refused(words));
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, body).into_response());
     }
@@ -676,14 +729,14 @@ async fn compared(app: &App, pairs: &[(String, String)], json: bool) -> Result<R
         }
     }
     if runs.is_empty() {
-        return Ok(missing());
+        return Ok(prefs.map(missing_in).unwrap_or_else(missing));
     }
     let rows = compare::rows(&runs);
     if json {
         return Ok(Json(compare::answer(&runs, &rows, &absent)).into_response());
     }
     let live = runs.iter().any(|run| run.json["status"] == "running");
-    let frame = frame(app, "Compare", path, live, true).await?;
+    let frame = frame(app, prefs.unwrap(), "Compare", path, live, true).await?;
     let look = chart::View::read(&|part| {
         pairs
             .iter()
@@ -732,8 +785,10 @@ fn filled(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn editor(
     app: &App,
+    look: &skin::Look,
     what: &str,
     back: &str,
     path: Vec<(String, String)>,
@@ -743,7 +798,7 @@ async fn editor(
 ) -> Result<Response, Error> {
     let mut path = path;
     path.push(("edit".into(), String::new()));
-    let frame = frame(app, &format!("Edit {what}"), path, false, false).await?;
+    let frame = frame(app, look, &format!("Edit {what}"), path, false, false).await?;
     let status = if refused.is_some() {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
@@ -754,28 +809,30 @@ async fn editor(
 }
 
 /// After a form: back to the screen, or the editor again with what was typed and why not.
-fn saved(outcome: Outcome, back: &str) -> Result<Option<String>, Response> {
+fn saved(outcome: Outcome, back: &str, look: &skin::Look) -> Result<Option<String>, Response> {
     match outcome {
         Outcome::Done => Err(Redirect::to(back).into_response()),
-        Outcome::Missing => Err(missing()),
+        Outcome::Missing => Err(missing_in(look)),
         Outcome::Refused(words) => Ok(Some(words)),
     }
 }
 
 async fn project_editor(
     app: &App,
+    look: &skin::Look,
     project: &str,
     form: Option<&HashMap<String, String>>,
     refused: Option<String>,
 ) -> Result<Response, Error> {
     let Some(found) = board::project(&app.db, project).await? else {
-        return Ok(missing());
+        return Ok(missing_in(look));
     };
     let stored = json!({"title": found.title, "note": found.note, "page": found.page});
     let back = format!("/p/{project}");
     let path = vec![(project.to_string(), back.clone())];
     editor(
         app,
+        look,
         project,
         &back,
         path,
@@ -786,13 +843,18 @@ async fn project_editor(
     .await
 }
 
-async fn edit_project(State(app): Shared, Path(project): Path<String>) -> Response {
-    shown(project_editor(&app, &project, None, None).await)
+async fn edit_project(
+    State(app): Shared,
+    Path(project): Path<String>,
+    look: skin::Look,
+) -> Response {
+    shown(project_editor(&app, &look, &project, None, None).await)
 }
 
 async fn save_project(
     State(app): Shared,
     Path(project): Path<String>,
+    look: skin::Look,
     Form(form): FormBody,
 ) -> Response {
     let work = async {
@@ -800,8 +862,9 @@ async fn save_project(
         match saved(
             edit::project(&app.db, &project, &body).await?,
             &format!("/p/{project}"),
+            &look,
         ) {
-            Ok(refused) => project_editor(&app, &project, Some(&form), refused).await,
+            Ok(refused) => project_editor(&app, &look, &project, Some(&form), refused).await,
             Err(response) => Ok(response),
         }
     };
@@ -810,6 +873,7 @@ async fn save_project(
 
 async fn experiment_editor(
     app: &App,
+    look: &skin::Look,
     project: &str,
     name: &str,
     form: Option<&HashMap<String, String>>,
@@ -817,7 +881,7 @@ async fn experiment_editor(
 ) -> Result<Response, Error> {
     let Some(found) = model::experiment(&app.db, &app.zone, project, name, &Ask::default()).await?
     else {
-        return Ok(missing());
+        return Ok(missing_in(look));
     };
     let stored = json!({"title": found.title, "note": found.note, "conclusion": found.conclusion, "page": found.page});
     // Each curve's chart: what the form sent if there is one, else what is stored.
@@ -836,6 +900,7 @@ async fn experiment_editor(
     ];
     editor(
         app,
+        look,
         name,
         &back,
         path,
@@ -849,13 +914,15 @@ async fn experiment_editor(
 async fn edit_experiment(
     State(app): Shared,
     Path((project, name)): Path<(String, String)>,
+    look: skin::Look,
 ) -> Response {
-    shown(experiment_editor(&app, &project, &name, None, None).await)
+    shown(experiment_editor(&app, &look, &project, &name, None, None).await)
 }
 
 async fn save_experiment(
     State(app): Shared,
     Path((project, name)): Path<(String, String)>,
+    look: skin::Look,
     Form(form): FormBody,
 ) -> Response {
     let work = async {
@@ -882,8 +949,10 @@ async fn save_experiment(
             body.insert("charts".into(), Value::Object(changed));
         }
         let outcome = edit::experiment(&app.db, &project, &name, &body).await?;
-        match saved(outcome, &format!("/p/{project}/{name}")) {
-            Ok(refused) => experiment_editor(&app, &project, &name, Some(&form), refused).await,
+        match saved(outcome, &format!("/p/{project}/{name}"), &look) {
+            Ok(refused) => {
+                experiment_editor(&app, &look, &project, &name, Some(&form), refused).await
+            }
             Err(response) => Ok(response),
         }
     };
@@ -894,6 +963,7 @@ async fn save_experiment(
 async fn save_baseline(
     State(app): Shared,
     Path((project, name)): Path<(String, String)>,
+    look: skin::Look,
     Form(form): FormBody,
 ) -> Response {
     let work = async {
@@ -911,7 +981,7 @@ async fn save_baseline(
             .filter(|b| b.starts_with(&here))
             .unwrap_or(&here);
         Ok(match outcome {
-            Outcome::Missing => missing(),
+            Outcome::Missing => missing_in(&look),
             _ => Redirect::to(back).into_response(),
         })
     };
@@ -920,16 +990,18 @@ async fn save_baseline(
 
 async fn run_editor(
     app: &App,
+    look: &skin::Look,
     id: &str,
     form: Option<&HashMap<String, String>>,
     refused: Option<String>,
 ) -> Result<Response, Error> {
     let Some(found) = read::run_json(&app.db, id).await? else {
-        return Ok(missing());
+        return Ok(missing_in(look));
     };
     let (label, path) = run_path(&found, id);
     editor(
         app,
+        look,
         &label,
         &format!("/r/{id}"),
         path,
@@ -940,27 +1012,41 @@ async fn run_editor(
     .await
 }
 
-async fn edit_run(State(app): Shared, Path(id): Path<String>) -> Response {
-    shown(run_editor(&app, &id, None, None).await)
+async fn edit_run(State(app): Shared, Path(id): Path<String>, look: skin::Look) -> Response {
+    shown(run_editor(&app, &look, &id, None, None).await)
 }
 
-async fn save_run(State(app): Shared, Path(id): Path<String>, Form(form): FormBody) -> Response {
+async fn save_run(
+    State(app): Shared,
+    Path(id): Path<String>,
+    look: skin::Look,
+    Form(form): FormBody,
+) -> Response {
     let work = async {
         let body = edit::from_form(&form, &["note"]);
-        match saved(edit::run(&app.db, &id, &body).await?, &format!("/r/{id}")) {
-            Ok(refused) => run_editor(&app, &id, Some(&form), refused).await,
+        match saved(
+            edit::run(&app.db, &id, &body).await?,
+            &format!("/r/{id}"),
+            &look,
+        ) {
+            Ok(refused) => run_editor(&app, &look, &id, Some(&form), refused).await,
             Err(response) => Ok(response),
         }
     };
     shown(work.await)
 }
 
-async fn save_aside(State(app): Shared, Path(id): Path<String>, Form(form): FormBody) -> Response {
+async fn save_aside(
+    State(app): Shared,
+    Path(id): Path<String>,
+    look: skin::Look,
+    Form(form): FormBody,
+) -> Response {
     let work = async {
         let body = json!({ "set_aside": form.get("aside").is_some_and(|a| a == "1") });
         Ok(
             match edit::run(&app.db, &id, body.as_object().expect("object")).await? {
-                Outcome::Missing => missing(),
+                Outcome::Missing => missing_in(&look),
                 _ => Redirect::to(&format!("/r/{id}")).into_response(),
             },
         )
@@ -1067,13 +1153,18 @@ fn file_screen(kind: &str, rest: &str) -> String {
 }
 
 /// After a form about files: back to the screen, or a plain page that says why not.
-async fn file_done(app: &App, done: Result<(), Refusal>, back: &str) -> Response {
+async fn file_done(
+    app: &App,
+    look: &skin::Look,
+    done: Result<(), Refusal>,
+    back: &str,
+) -> Response {
     let words = match done {
         Ok(()) => return Redirect::to(back).into_response(),
-        Err(Refusal::Missing) => return missing(),
+        Err(Refusal::Missing) => return missing_in(look),
         Err(Refusal::Rule(_, words) | Refusal::Store(words)) => words,
     };
-    let frame = frame(app, "Not saved", Vec::new(), false, false).await;
+    let frame = frame(app, look, "Not saved", Vec::new(), false, false).await;
     match frame {
         Ok(frame) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1088,6 +1179,7 @@ async fn file_done(app: &App, done: Result<(), Refusal>, back: &str) -> Response
 async fn file_upload(
     State(app): Shared,
     Path((kind, rest)): Path<(String, String)>,
+    mut look: skin::Look,
     mut form: Multipart,
 ) -> Response {
     let work = async {
@@ -1127,7 +1219,9 @@ async fn file_upload(
         Ok(())
     };
     let done = work.await;
-    file_done(&app, done, &file_screen(&kind, &rest)).await
+    let back = file_screen(&kind, &rest);
+    look.here = back.clone();
+    file_done(&app, &look, done, &back).await
 }
 
 /// The × of a file added by hand leads here first: removal is at once and for good, so it
@@ -1135,6 +1229,7 @@ async fn file_upload(
 async fn file_unfile_ask(
     State(app): Shared,
     Path((kind, rest)): Path<(String, String)>,
+    look: skin::Look,
 ) -> Response {
     let back = file_screen(&kind, &rest);
     let work = async {
@@ -1154,23 +1249,29 @@ async fn file_unfile_ask(
     match work.await {
         Ok(path) => {
             let found = async {
-                let frame = frame(&app, "Remove a file", Vec::new(), false, false).await?;
+                let frame = frame(&app, &look, "Remove a file", Vec::new(), false, false).await?;
                 let action = format!("/edit/unfile/{kind}/{rest}");
                 Ok(view::page(&frame, view::remove_file(&path, &action, &back)).into_response())
             };
             shown(found.await)
         }
-        Err(refusal) => file_done(&app, Err(refusal), &back).await,
+        Err(refusal) => file_done(&app, &look, Err(refusal), &back).await,
     }
 }
 
-async fn file_unfile(State(app): Shared, Path((kind, rest)): Path<(String, String)>) -> Response {
+async fn file_unfile(
+    State(app): Shared,
+    Path((kind, rest)): Path<(String, String)>,
+    mut look: skin::Look,
+) -> Response {
     let work = async {
         let (owner, path) = file_owner(&app, &kind, &rest, true).await?;
         files::remove(&app.db, app.store.as_ref(), &owner, &path).await
     };
     let done = work.await;
-    file_done(&app, done, &file_screen(&kind, &rest)).await
+    let back = file_screen(&kind, &rest);
+    look.here = back.clone();
+    file_done(&app, &look, done, &back).await
 }
 
 /// The files of a run, an experiment or a project, for its screen.
@@ -1183,6 +1284,14 @@ async fn files_of(app: &App, kind: &str, parts: &[&str]) -> Result<Vec<files::Fi
 
 fn missing() -> Response {
     (StatusCode::NOT_FOUND, view::missing_page()).into_response()
+}
+
+fn missing_in(look: &skin::Look) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        view::missing_page_in(look.skin, look.font, look.board, &look.here),
+    )
+        .into_response()
 }
 
 fn shown(result: Result<Response, Error>) -> Response {

@@ -413,6 +413,10 @@ fn a_screen_with_something_running_brings_itself_up_to_date() {
         live: (1, 0),
         refresh,
         hover: false,
+        skin: alsoran_server::skin::Skin::Classic,
+        font: alsoran_server::skin::Font::Classic,
+        board: alsoran_server::skin::BoardView::Cards,
+        here: "/".into(),
     };
     let page = |refresh: bool| view::page(&frame(refresh), maud::html! { main {} }).into_string();
     // Running: the script asks again every five seconds; without scripts, a reload.

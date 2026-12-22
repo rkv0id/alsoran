@@ -4,12 +4,22 @@
 @font-face { font-family: Barlow; font-weight: 600; font-display: swap; src: url(/a/barlow-600.woff2) format("woff2"); }
 @font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap; src: url(/a/barlow-condensed-600.woff2) format("woff2"); }
 @font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url(/a/barlow-condensed-700.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 400; font-display: swap; src: url(/a/inter-400.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 500; font-display: swap; src: url(/a/inter-500.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 700; font-display: swap; src: url(/a/inter-700.woff2) format("woff2"); }
+@font-face { font-family: Roboto; font-weight: 400; font-display: swap; src: url(/a/roboto-400.woff2) format("woff2"); }
+@font-face { font-family: Roboto; font-weight: 500; font-display: swap; src: url(/a/roboto-500.woff2) format("woff2"); }
+@font-face { font-family: Roboto; font-weight: 700; font-display: swap; src: url(/a/roboto-700.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: swap; src: url(/a/ibm-plex-sans-400.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 500; font-display: swap; src: url(/a/ibm-plex-sans-500.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 700; font-display: swap; src: url(/a/ibm-plex-sans-700.woff2) format("woff2"); }
 
 :root {
   color-scheme: light dark;
   --bg: #f2f6fb; --panel: #f9fbfe; --ink: #0e3a63; --soft: #4d6d8f; --red: #d23b28; --flow: #0b7cc4;
   --line: rgba(14, 58, 99, .28); --faint: rgba(14, 58, 99, .12); --grid: rgba(14, 58, 99, .06);
   --s0: #00b894; --s1: #f2a600; --s2: #ee7fac; --s3: #6a4ce2;
+  --f: Barlow, "Segoe UI", system-ui, sans-serif;
   --bc: "Barlow Condensed", "Arial Narrow", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -26,7 +36,7 @@ body {
   margin: 0; min-height: 100vh; color: var(--ink); background-color: var(--bg);
   background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
   background-size: 24px 24px;
-  font: 400 15px/1.35 Barlow, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  font: 400 15px/1.35 var(--f); font-variant-numeric: tabular-nums;
 }
 a { color: var(--flow); font-weight: 600; text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -91,7 +101,7 @@ p { overflow-wrap: anywhere; min-width: 0; }
 .opts { display: inline-flex; align-items: baseline; gap: 9px; }
 .opts a { font-weight: 400; color: var(--soft); }
 .opts a.on { color: var(--ink); font-weight: 600; }
-.menu > summary { list-style: none; cursor: pointer; padding-right: 12px; position: relative; font: 400 13px/1.35 Barlow, "Segoe UI", system-ui, sans-serif; color: var(--soft); }
+.menu > summary { list-style: none; cursor: pointer; padding-right: 12px; position: relative; font: 400 13px/1.35 var(--f); color: var(--soft); }
 .menu > summary::-webkit-details-marker { display: none; }
 .menu > summary::after { content: ""; position: absolute; right: 1px; top: 50%; width: 5px; height: 5px; margin-top: -4.5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .menu > summary:hover, .menu > summary.on, .menu[open] > summary { color: var(--ink); }
@@ -377,14 +387,14 @@ button.link:hover { text-decoration: underline; }
 .base:hover svg { stroke: var(--flow); }
 .edit form { gap: 14px; }
 .edit label { display: flex; flex-direction: column; gap: 5px; font: 600 18px/1 var(--bc); }
-.edit label span { font: 400 13px/1.3 Barlow, sans-serif; color: var(--soft); }
-.edit input, .edit textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); padding: 8px 10px; font: 400 15px/1.4 Barlow, sans-serif; }
+.edit label span { font: 400 13px/1.3 var(--f); color: var(--soft); }
+.edit input, .edit textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); padding: 8px 10px; font: 400 15px/1.4 var(--f); }
 .edit textarea { resize: vertical; }
 .edit fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .edit legend { padding: 0; font: 600 18px/1 var(--bc); }
-.edit fieldset > span { font: 400 13px/1.3 Barlow, sans-serif; color: var(--soft); }
+.edit fieldset > span { font: 400 13px/1.3 var(--f); color: var(--soft); }
 .edit .charts > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 6px 18px; margin-top: 3px; }
-.edit .charts label { flex-direction: row; align-items: center; gap: 10px; font: 400 15px/1.3 Barlow, sans-serif; }
+.edit .charts label { flex-direction: row; align-items: center; gap: 10px; font: 400 15px/1.3 var(--f); }
 .edit .charts label span { flex: 1 1 50%; min-width: 0; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
 .edit .charts input { flex: 1 1 50%; min-width: 0; padding: 5px 8px; }
 .edit textarea.page { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; min-height: 420px; }
@@ -443,7 +453,7 @@ button.link:hover { text-decoration: underline; }
 .board > div { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .live > a { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 18px; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); color: var(--ink); font-weight: 400; }
 .live > a:first-child, .looks > a:first-child, .projects > a:first-child { border-top: 0; padding-top: 2px; }
-.live > a:hover, .looks > a:hover, .projects > a:hover { text-decoration: none; background: var(--faint); }
+.live > a:hover, .looks > a:hover, .projects > a:hover, .projects .reveal > a:hover { text-decoration: none; background: var(--faint); }
 .live .t { display: flex; gap: 8px; align-items: baseline; white-space: nowrap; }
 .live .t span { flex: 0 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; }
 .live .t b { font: 600 24px/1 var(--bc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -458,10 +468,45 @@ button.link:hover { text-decoration: underline; }
 .looks span { display: block; font-size: 13px; color: var(--soft); }
 .looks span.bad { color: var(--red); }
 .looks span span { display: inline; white-space: nowrap; }
-.projects > a { display: flex; flex-direction: column; gap: 3px; padding: 9px 0; border-top: 1px solid var(--line); color: var(--ink); font-weight: 400; }
+.projects > a, .projects .reveal > a { display: flex; flex-direction: column; gap: 3px; padding: 9px 0; border-top: 1px solid var(--line); color: var(--ink); font-weight: 400; }
 .projects .t { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .projects .t b { font: 700 26px/1 var(--bc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .projects span { font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* experiment teaser cards and pure-HTML progressive reveal */
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.card {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-weight: 400;
+}
+.card:hover { text-decoration: none; border-color: var(--flow); background: var(--faint); }
+.card-live { box-shadow: inset 0 2px 0 var(--flow); }
+.card-bad { box-shadow: inset 0 2px 0 var(--red); }
+.card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--soft); min-width: 0; }
+.card-proj { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.card-ago { flex: none; white-space: nowrap; }
+.card-title {
+  font: 700 18px/1.15 var(--bc); color: var(--ink);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+.card-body {
+  flex: 1; font-size: 13px; line-height: 1.38;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+.card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 7px; margin-top: 2px; border-top: 1px solid var(--faint); min-width: 0; }
+.card-foot .marks { font-size: 12.5px; gap: 7px; min-width: 0; overflow: hidden; }
+.reveal > .cards { margin-top: 10px; }
+.reveal > summary {
+  list-style: none; display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin-top: 10px; padding: 8px 12px; border: 1px solid var(--line); background: var(--bg);
+  font: 600 14px/1.2 var(--f); color: var(--flow); cursor: pointer; user-select: none;
+}
+.reveal > summary::-webkit-details-marker { display: none; }
+.reveal > summary span { color: var(--soft); font-weight: 400; font-size: 13px; }
+.reveal > summary:hover { background: var(--faint); border-color: var(--flow); }
+.reveal > summary:focus-visible { outline: 2px solid var(--flow); outline-offset: 2px; }
+.reveal[open] > summary { display: none; padding: 0; }
+.projects .reveal > summary { margin-top: 6px; padding: 7px 10px; font-size: 13px; }
 .proj { max-width: 1560px; margin: 0 auto; padding: 16px 20px 20px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 380px; align-items: start; }
 .proj > .title { grid-column: 1 / -1; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
 .proj > .title > div { display: flex; align-items: baseline; gap: 4px 14px; flex-wrap: wrap; min-width: 0; }
@@ -470,11 +515,15 @@ button.link:hover { text-decoration: underline; }
 .rows .cap :last-child { text-align: right; }
 
 /* on a phone the same blocks stack */
+@media (max-width: 1160px) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .exp, .run, .board, .proj { grid-template-columns: minmax(0, 1fr); }
   .run > .title, .exp > .wide, .proj > .title { grid-column: auto; }
 }
 @media (max-width: 640px) {
+  .cards { grid-template-columns: minmax(0, 1fr); }
   .bar { padding: 0 12px; gap: 9px; }
   .bar .st b { display: none; }
   /* room for where you are and the way back up, no more */
@@ -499,4 +548,41 @@ button.link:hover { text-decoration: underline; }
   .cmpt th { min-width: 104px; }
   .pics > div { grid-template-columns: 1fr 1fr !important; }
   .stor td.l { max-width: 200px; }
+}
+
+/* look menu in the top bar: keep dropdown inside the right edge */
+.bar .menu { flex: none; }
+.bar .menu > div { left: auto; right: 0; max-height: min(420px, 80vh); }
+
+/* the gear is the whole trigger: no word, no chevron, the icon takes the ink */
+.bar .menu.icon > summary { padding-right: 0; display: flex; align-items: center; }
+.bar .menu.icon > summary::after { display: none; }
+.bar .menu.icon > summary svg { display: block; }
+
+/* font overrides (classic uses Barlow / Barlow Condensed from :root) */
+html[data-font="inter"] {
+  --f: Inter, "Segoe UI", system-ui, sans-serif;
+  --bc: Inter, "Segoe UI", system-ui, sans-serif;
+}
+html[data-font="roboto"] {
+  --f: Roboto, "Segoe UI", system-ui, sans-serif;
+  --bc: Roboto, "Segoe UI", system-ui, sans-serif;
+}
+html[data-font="plex"] {
+  --f: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --bc: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+/* colour skins (classic follows system via :root above, unchanged) */
+html[data-skin="light"] {
+  color-scheme: light;
+  --bg: #f5f5f5; --panel: #ffffff; --ink: #1a1a1a; --soft: #5c5c5c; --red: #c93322; --flow: #0b6cb8;
+  --line: rgba(26, 26, 26, .20); --faint: rgba(26, 26, 26, .08); --grid: rgba(26, 26, 26, .04);
+  --s0: #00b894; --s1: #f2a600; --s2: #ee7fac; --s3: #6a4ce2;
+}
+html[data-skin="dark"] {
+  color-scheme: dark;
+  --bg: #161616; --panel: #1d1d1d; --ink: #f0f0f0; --soft: #a0a0a0; --red: #ff6b5a; --flow: #6ec4ff;
+  --line: rgba(255, 255, 255, .20); --faint: rgba(255, 255, 255, .09); --grid: rgba(255, 255, 255, .045);
+  --s0: #00b894; --s1: #e5a100; --s2: #ee7fac; --s3: #9887ef;
 }

@@ -3,6 +3,7 @@
 use crate::assets;
 use crate::chart::{self, Line};
 use crate::model::{self, Around, Ask, Experiment, Listed, Variant};
+use crate::skin::{self, BoardView, Font, Skin};
 use crate::stats::{ago, duration, natural, num, plus_minus, signed, Column, Stat};
 use maud::{html, Markup, PreEscaped, DOCTYPE};
 use serde_json::Value;
@@ -20,15 +21,70 @@ pub struct Frame {
     pub refresh: bool,
     /// The screen has charts: offer the hover script.
     pub hover: bool,
+    /// Colour skin from the browser's cookies.
+    pub skin: Skin,
+    /// Typeface from the browser's cookies.
+    pub font: Font,
+    /// Home-board layout from the browser's cookies.
+    pub board: BoardView,
+    /// Current request path (and query), so the look menu returns here.
+    pub here: String,
 }
 
 /// How often a screen with something running asks for itself again, in seconds.
 const LIVE: u32 = 5;
 
+/// Pure-HTML menu in the top bar for picking a colour skin and typeface.
+/// The gear that opens the look menu, a 16px outline that takes its colour from the text.
+const GEAR: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"#;
+
+fn look_menu(frame: &Frame) -> Markup {
+    let back = enc(skin::safe_back(Some(&frame.here)));
+    let custom = frame.skin != Skin::Classic
+        || frame.font != Font::Classic
+        || frame.board != BoardView::Cards;
+    html! {
+        details.menu.icon {
+            summary.on[custom] aria-label="Look: colour skin, font and board layout" {
+                (PreEscaped(GEAR))
+            }
+            div {
+                span.small { "Skin" }
+                @for s in Skin::ALL {
+                    @let on = frame.skin == s;
+                    a.tog.on[on]
+                        href=(format!("/skin?skin={}&back={back}", s.as_str()))
+                        aria-current=[on.then_some("true")] {
+                        i {} span { (s.label()) }
+                    }
+                }
+                span.small { "Font" }
+                @for f in Font::ALL {
+                    @let on = frame.font == f;
+                    a.tog.on[on]
+                        href=(format!("/skin?font={}&back={back}", f.as_str()))
+                        aria-current=[on.then_some("true")] {
+                        i {} span { (f.label()) }
+                    }
+                }
+                span.small { "Board" }
+                @for b in BoardView::ALL {
+                    @let on = frame.board == b;
+                    a.tog.on[on]
+                        href=(format!("/skin?board={}&back={back}", b.as_str()))
+                        aria-current=[on.then_some("true")] {
+                        i {} span { (b.label()) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn page(frame: &Frame, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
-        html lang="en" {
+        html lang="en" data-skin=(frame.skin.as_str()) data-font=(frame.font.as_str()) {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
@@ -37,8 +93,18 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                 link rel="manifest" href="/manifest.webmanifest";
                 link rel="apple-touch-icon" href="/a/icon-180.png";
                 meta name="apple-mobile-web-app-title" content="alsoran";
-                meta name="theme-color" content="#f9fbfe" media="(prefers-color-scheme: light)";
-                meta name="theme-color" content="#12436f" media="(prefers-color-scheme: dark)";
+                @match frame.skin {
+                    Skin::Classic => {
+                        meta name="theme-color" content="#f9fbfe" media="(prefers-color-scheme: light)";
+                        meta name="theme-color" content="#12436f" media="(prefers-color-scheme: dark)";
+                    }
+                    Skin::Light => {
+                        meta name="theme-color" content="#f5f5f5";
+                    }
+                    Skin::Dark => {
+                        meta name="theme-color" content="#161616";
+                    }
+                }
                 link rel="stylesheet" href=(assets::CSS_HREF.as_str());
                 @if frame.refresh { noscript { meta http-equiv="refresh" content="30"; } }
                 @if frame.hover || frame.refresh { script src=(assets::HOVER_HREF.as_str()) defer {} }
@@ -56,6 +122,7 @@ pub fn page(frame: &Frame, body: Markup) -> Markup {
                     span.grow {}
                     @if frame.live.0 > 0 { span.st { (mark("running", 10)) (frame.live.0) b { " running" } } }
                     @if frame.live.1 > 0 { span.st.bad { (mark("silent", 10)) (frame.live.1) b { " silent" } } }
+                    (look_menu(frame))
                     a.st href="/storage" { "storage" }
                 }
                 (body)
@@ -1233,12 +1300,20 @@ pub fn list(heading: &str, rows: &[Listed], with_project: bool) -> Markup {
 
 /// What a page that broke answers with.
 pub fn broken_page(words: &str) -> Markup {
+    broken_page_in(words, Skin::Classic, Font::Classic, BoardView::Cards, "/")
+}
+
+pub fn broken_page_in(words: &str, skin: Skin, font: Font, board: BoardView, here: &str) -> Markup {
     let frame = Frame {
         title: "Broken".into(),
         path: Vec::new(),
         live: (0, 0),
         refresh: false,
         hover: false,
+        skin,
+        font,
+        board,
+        here: here.into(),
     };
     page(
         &frame,
@@ -1247,12 +1322,20 @@ pub fn broken_page(words: &str) -> Markup {
 }
 
 pub fn missing_page() -> Markup {
+    missing_page_in(Skin::Classic, Font::Classic, BoardView::Cards, "/")
+}
+
+pub fn missing_page_in(skin: Skin, font: Font, board: BoardView, here: &str) -> Markup {
     let frame = Frame {
         title: "Nothing here".into(),
         path: Vec::new(),
         live: (0, 0),
         refresh: false,
         hover: false,
+        skin,
+        font,
+        board,
+        here: here.into(),
     };
     page(
         &frame,
@@ -1291,11 +1374,89 @@ fn listed(rows: &[Listed], with_project: bool) -> Markup {
     }
 }
 
+/// Cards revealed per batch on the home board: 4 columns × 4 rows.
+pub const CARDS_BATCH: usize = 16;
+/// Projects shown in the home-board sidebar before the "Load more" disclosure.
+pub const PROJECTS_SHOWN: usize = 10;
+
+fn card(row: &Listed) -> Markup {
+    let title = title_or(row.title.as_ref(), &row.name);
+    let conclusion = row.conclusion.as_deref().filter(|c| !c.is_empty());
+    let note = row.note.as_deref().filter(|n| !n.is_empty());
+    let live = row.running > 0;
+    let bad = !live && (row.failed > 0 || row.silent > 0);
+    html! {
+        a.card.card-live[live].card-bad[bad] href=(format!("/p/{}/{}", row.project, row.name)) {
+            div.card-top {
+                span.card-proj { (row.project) }
+                @if let Some(quiet) = row.quiet {
+                    span.card-ago { (ago(quiet)) }
+                }
+            }
+            b.card-title title=(title) { (title) }
+            @match (conclusion, note) {
+                (Some(conclusion), _) => { p.card-body { (conclusion) } }
+                (None, Some(note)) => { p.card-body.soft { (note) } }
+                _ => { p.card-body.soft { "No note, no conclusion yet." } }
+            }
+            div.card-foot {
+                (marks(row.runs, row.running, row.failed, row.silent))
+                @if conclusion.is_none() { span.open { "open" } }
+            }
+        }
+    }
+}
+
+fn card_batches(rows: &[Listed]) -> Markup {
+    if rows.is_empty() {
+        return html! { p.empty { "No experiments yet." } };
+    }
+    let (shown, rest) = if rows.len() > CARDS_BATCH {
+        rows.split_at(CARDS_BATCH)
+    } else {
+        (rows, &[][..])
+    };
+    html! {
+        div.cards {
+            @for row in shown { (card(row)) }
+        }
+        @if !rest.is_empty() {
+            details.reveal {
+                summary { "Show more" span { (rest.len()) " more" } }
+                (card_batches(rest))
+            }
+        }
+    }
+}
+
+fn project_row(p: &crate::board::ProjectRow) -> Markup {
+    html! {
+        a href=(format!("/p/{}", p.name)) {
+            div.t { b { (title_or(p.title.as_ref(), &p.name)) } span { (p.quiet.map_or_else(String::new, ago)) } }
+            span {
+                (p.experiments) @if p.experiments == 1 { " experiment" } @else { " experiments" }
+                " · " (p.runs) @if p.runs == 1 { " run" } @else { " runs" }
+                @if let Some(note) = p.note.as_deref().filter(|n| !n.is_empty()) { " · " (note) }
+            }
+        }
+    }
+}
+
 /// The board: what is running, what needs a look, what was learned lately.
 pub fn board(b: &crate::board::Board) -> Markup {
+    board_in(b, BoardView::default())
+}
+
+/// The board rendered with the chosen experiments layout (cards or list).
+pub fn board_in(b: &crate::board::Board, layout: BoardView) -> Markup {
     if b.projects.is_empty() {
         return list("Experiments", &[], true);
     }
+    let (shown_projects, more_projects) = if b.projects.len() > PROJECTS_SHOWN {
+        b.projects.split_at(PROJECTS_SHOWN)
+    } else {
+        (b.projects.as_slice(), &[][..])
+    };
     html! {
         main.board {
             div {
@@ -1327,9 +1488,19 @@ pub fn board(b: &crate::board::Board) -> Markup {
                         }
                     }))
                 }
-                section.panel.rows {
-                    header { h2 { "Experiments" } span { "latest first" } }
-                    div { (listed(&b.experiments, true)) }
+                @match layout {
+                    BoardView::Cards => {
+                        section.panel {
+                            header { h2 { "Experiments" } span { "latest first" } }
+                            (card_batches(&b.experiments))
+                        }
+                    }
+                    BoardView::List => {
+                        section.panel.rows {
+                            header { h2 { "Experiments" } span { "latest first" } }
+                            div { (listed(&b.experiments, true)) }
+                        }
+                    }
                 }
             }
             div {
@@ -1355,14 +1526,11 @@ pub fn board(b: &crate::board::Board) -> Markup {
                 (crate::trash::bar(b.stored_bytes))
                 (panel("Projects", "", html! {
                     div.projects {
-                        @for p in &b.projects {
-                            a href=(format!("/p/{}", p.name)) {
-                                div.t { b { (title_or(p.title.as_ref(), &p.name)) } span { (p.quiet.map_or_else(String::new, ago)) } }
-                                span {
-                                    (p.experiments) @if p.experiments == 1 { " experiment" } @else { " experiments" }
-                                    " · " (p.runs) @if p.runs == 1 { " run" } @else { " runs" }
-                                    @if let Some(note) = p.note.as_deref().filter(|n| !n.is_empty()) { " · " (note) }
-                                }
+                        @for p in shown_projects { (project_row(p)) }
+                        @if !more_projects.is_empty() {
+                            details.reveal {
+                                summary { "Load more" span { (more_projects.len()) " more" } }
+                                @for p in more_projects { (project_row(p)) }
                             }
                         }
                     }
@@ -1553,4 +1721,118 @@ pub fn markdown(e: &Experiment) -> String {
         let _ = write!(out, "\n---\n\n{page}\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{Board, ProjectRow};
+
+    fn sample_experiment(i: usize) -> Listed {
+        Listed {
+            project: format!("proj-{}", i % 3),
+            name: format!("exp-{i:02}"),
+            title: i.is_multiple_of(2).then(|| format!("Experiment Title {i}")),
+            note: (i % 3 == 1).then(|| format!("Note for experiment {i}")),
+            conclusion: i
+                .is_multiple_of(3)
+                .then(|| format!("Concluded finding {i}")),
+            runs: (i as i64) + 1,
+            running: if i == 0 { 2 } else { 0 },
+            failed: if i == 1 { 1 } else { 0 },
+            silent: 0,
+            quiet: Some(120.0),
+        }
+    }
+
+    fn sample_project(i: usize) -> ProjectRow {
+        ProjectRow {
+            name: format!("project-{i:02}"),
+            title: (i == 0).then(|| "Primary Project".into()),
+            note: Some(format!("Project note {i}")),
+            experiments: 2,
+            runs: 5,
+            quiet: Some(300.0),
+        }
+    }
+
+    fn sample_board(exps: usize, projs: usize) -> Board {
+        Board {
+            live: Vec::new(),
+            looks: Vec::new(),
+            experiments: (0..exps).map(sample_experiment).collect(),
+            projects: (0..projs).map(sample_project).collect(),
+            stored_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn board_cards_renders_teaser_fields_and_status_accents() {
+        let b = sample_board(3, 1);
+        let html = board_in(&b, BoardView::Cards).into_string();
+
+        assert!(html.contains(r#"<div class="cards">"#));
+        assert!(!html.contains(r#"<details class="reveal">"#));
+        assert!(!html.contains("Show more"));
+
+        // Card 0: explicit title, conclusion, running accent, no "open" tag.
+        assert!(html.contains(r#"class="card card-live" href="/p/proj-0/exp-00""#));
+        assert!(html.contains("Experiment Title 0"));
+        assert!(html.contains("Concluded finding 0"));
+        assert!(html.contains("1 run"));
+
+        // Card 1: falls back to name via title_or, note teaser, failed accent, open badge.
+        assert!(html.contains(r#"class="card card-bad" href="/p/proj-1/exp-01""#));
+        assert!(html.contains(r#"title="exp-01">exp-01</b>"#));
+        assert!(html.contains("Note for experiment 1"));
+        assert!(html.contains("2 runs"));
+        assert!(html.contains(r#"<span class="open">open</span>"#));
+
+        // Card 2: neither conclusion nor note -> fallback copy.
+        assert!(html.contains("No note, no conclusion yet."));
+    }
+
+    #[test]
+    fn board_cards_paginates_in_batches_of_sixteen() {
+        // Exactly 16 cards: 1 grid, no "Show more".
+        let exact = board_in(&sample_board(CARDS_BATCH, 1), BoardView::Cards).into_string();
+        assert_eq!(exact.matches(r#"<div class="cards">"#).count(), 1);
+        assert_eq!(exact.matches(r#"<details class="reveal">"#).count(), 0);
+
+        // 40 cards: 16 visible, then Show more (24 more) -> 16 cards, then Show more (8 more) -> 8 cards.
+        let many = board_in(&sample_board(40, 1), BoardView::Cards).into_string();
+        assert_eq!(many.matches(r#"<div class="cards">"#).count(), 3);
+        assert_eq!(many.matches(r#"<details class="reveal">"#).count(), 2);
+        assert!(many.contains("<summary>Show more<span>24 more</span></summary>"));
+        assert!(many.contains("<summary>Show more<span>8 more</span></summary>"));
+        assert_eq!(many.matches(r#"href="/p/proj-"#).count(), 40);
+    }
+
+    #[test]
+    fn board_list_mode_renders_classic_rows() {
+        let html = board_in(&sample_board(20, 2), BoardView::List).into_string();
+        assert!(html.contains(r#"<section class="panel rows">"#));
+        assert!(html.contains(r#"<div class="cap">"#));
+        assert!(!html.contains(r#"<div class="cards">"#));
+        assert!(!html.contains("Show more"));
+    }
+
+    #[test]
+    fn board_projects_sidebar_shows_ten_then_load_more() {
+        // Exactly 10 projects: no disclosure.
+        let exact = board_in(&sample_board(1, PROJECTS_SHOWN), BoardView::Cards).into_string();
+        assert!(!exact.contains("Load more"));
+        assert_eq!(exact.matches(r#"<details class="reveal">"#).count(), 0);
+
+        // 14 projects: 10 visible before <details>, 4 inside with "Load more".
+        let more = board_in(&sample_board(1, 14), BoardView::Cards).into_string();
+        assert!(more.contains("<summary>Load more<span>4 more</span></summary>"));
+        assert_eq!(more.matches(r#"<details class="reveal">"#).count(), 1);
+        let (before, after) = more.split_once(r#"<details class="reveal">"#).unwrap();
+        assert_eq!(
+            before.matches(r#"href="/p/project-"#).count(),
+            PROJECTS_SHOWN
+        );
+        assert_eq!(after.matches(r#"href="/p/project-"#).count(), 4);
+    }
 }
